@@ -11,13 +11,19 @@ export class TagEditorDialog {
      * @param {object|null} tag - Existing tag to edit, or null for a new tag.
      * @returns {Promise<object|null>} The created/updated tag object or null if cancelled.
      */
-    static async open(tag = null) {
+    static async open(tag = null, placementId = null) {
+        if (tag && !placementId) {
+            const nodes = TagManager.getPalettePlacements();
+            placementId = nodes[tag.uuid]?.id || Object.values(nodes).find(node => node.tagUuid === tag.uuid)?.id || null;
+        }
         const isCreating = !tag;
         const presets = TagManager.getColorPresets();
         const tagData = {
+            uuid: tag?.uuid,
             name: tag?.name || "",
             icon: tag?.icon || "",
-            isFolder: tag?.isFolder || false,
+            isFolder: (placementId ? TagManager.getPlacement(placementId)?.isFolder : tag?.isFolder) || false,
+            placementId,
             backgroundColor: tag?.backgroundColor || DEFAULT_BG_COLOR,
             textColor: tag?.textColor || DEFAULT_TEXT_COLOR
         };
@@ -27,7 +33,13 @@ export class TagEditorDialog {
         return new Promise((resolve) => {
             let dialogInstance = null;
             let resolved = false;
+            let saving = false;
             let cleanupListeners = null;
+            const settle = result => {
+                if (resolved) return;
+                resolved = true;
+                resolve(result);
+            };
 
             const dialogConfig = {
                 window: {
@@ -35,6 +47,7 @@ export class TagEditorDialog {
                     icon: "fas fa-tag"
                 },
                 position: { width: 420 },
+                form: { closeOnSubmit: false },
                 content: content,
                 buttons: [
                     {
@@ -43,32 +56,31 @@ export class TagEditorDialog {
                         icon: "fas fa-save",
                         default: true,
                         callback: async () => {
-                            const element = dialogInstance.element;
-                            const result = await this._handleSave(element, tag);
-                            if (result) {
-                                resolved = true;
-                                resolve(result);
-                            }
-                            return result !== null; // Return false to prevent closing on error
+                            if (saving || resolved) return;
+                            saving = true;
+                            try {
+                                const result = await this._handleSave(dialogInstance.element, tag, placementId);
+                                if (!result) return;
+                                settle(result);
+                                await dialogInstance.close();
+                            } finally { saving = false; }
                         }
                     },
                     {
                         action: "cancel",
                         label: game.i18n.localize("AUDIO_TAGGER.Cancel"),
                         icon: "fas fa-times",
-                        callback: () => {
-                            if (!resolved) resolve(null);
-                        }
+                        callback: () => dialogInstance.close()
                     }
-                ],
-                close: () => {
-                    if (!resolved) resolve(null);
-                }
+                ]
             };
 
             dialogInstance = new foundry.applications.api.DialogV2(dialogConfig);
 
-            dialogInstance.addEventListener("close", () => cleanupListeners?.());
+            dialogInstance.addEventListener("close", () => {
+                cleanupListeners?.();
+                settle(null);
+            }, { once: true });
 
             // Attach listeners after render
             dialogInstance.addEventListener("render", (event) => {
@@ -89,8 +101,13 @@ export class TagEditorDialog {
      * @private
      */
     static _buildContent(tagData, presets) {
+        tagData = { ...tagData, name: typeof tagData.name === "string" ? tagData.name : "",
+            icon: typeof tagData.icon === "string" ? tagData.icon : "",
+            backgroundColor: normalizeHexColor(tagData.backgroundColor, DEFAULT_BG_COLOR),
+            textColor: normalizeHexColor(tagData.textColor, DEFAULT_TEXT_COLOR) };
+        presets = presets.map(color => normalizeHexColor(color));
         const presetsHTML = presets.map(color =>
-            `<div class="audio-tagger-color-preset" style="background-color: ${color}" data-color="${color}"></div>`
+            `<button type="button" class="audio-tagger-color-preset" style="background-color: ${color}" data-color="${color}" aria-label="${color.toUpperCase()}"></button>`
         ).join("");
 
         const iconPickerHTML = this._buildEmojiPickerHTML(tagData.icon);
@@ -115,14 +132,15 @@ export class TagEditorDialog {
                 <div class="audio-tagger-form-row">
                     <label>${game.i18n.localize("AUDIO_TAGGER.Preview")}</label>
                     <span class="audio-tagger-preview" id="tagPreview" style="background-color: ${tagData.backgroundColor}; color: ${tagData.textColor};">
-                        <span id="iconPreview">${tagData.icon || ""}</span>
+                        <span id="iconPreview">${foundry.utils.escapeHTML(tagData.icon)}</span>
                         <span id="namePreview">${foundry.utils.escapeHTML(tagData.name || game.i18n.localize("AUDIO_TAGGER.Example"))}</span>
                     </span>
                 </div>
+                ${this._buildFolderChoices(tagData)}
                 <div class="audio-tagger-form-row">
                     <label>
                         ${game.i18n.localize("AUDIO_TAGGER.ColorScheme")}
-                        <i class="fas fa-cog audio-tagger-preset-cog" id="presetCog" title="${game.i18n.localize("AUDIO_TAGGER.ConfigurePalette")}"></i>
+                        <button type="button" class="audio-tagger-preset-cog" id="presetCog" aria-label="${game.i18n.localize("AUDIO_TAGGER.ConfigurePalette")}" title="${game.i18n.localize("AUDIO_TAGGER.ConfigurePalette")}"><i class="fas fa-cog" aria-hidden="true"></i></button>
                     </label>
                     <div class="audio-tagger-palette-grid" id="colorPalette">${presetsHTML}</div>
                 </div>
@@ -132,11 +150,26 @@ export class TagEditorDialog {
         `;
     }
 
+    static _buildFolderChoices(tagData) {
+        if (tagData.placementId) return "";
+        const selected = tagData.uuid ? TagManager.getTagFolders(tagData.uuid) : [];
+        const folders = Object.values(TagManager.getPalettePlacements()).filter(node => node.isFolder && node.tagUuid !== tagData.uuid)
+            .map(node => ({ ...TagManager.getTag(node.tagUuid), uuid: node.id })).sort((a, b) => a.name.localeCompare(b.name));
+        const escape = foundry.utils.escapeHTML;
+        return `<fieldset class="at-folder-memberships" ${tagData.isFolder ? "hidden" : ""}>
+            <legend>${game.i18n.localize("AUDIO_TAGGER.Folders")}</legend>
+            <p class="hint">${game.i18n.localize("AUDIO_TAGGER.FolderMembershipHint")}</p>
+            <label><input type="checkbox" name="at-root" ${!tagData.uuid || !TagManager.getTagParent(tagData.uuid) ? "checked" : ""}> ${game.i18n.localize("AUDIO_TAGGER.PaletteRoot")}</label>
+            ${folders.map(folder => `<label><input type="checkbox" name="at-folder" value="${escape(folder.uuid)}" ${selected.includes(folder.uuid) ? "checked" : ""}> ${escape(folder.name)}</label>`).join("")}
+        </fieldset>`;
+    }
+
     /**
      * Build emoji picker HTML.
      * @private
      */
     static _buildEmojiPickerHTML(currentIcon) {
+        currentIcon = typeof currentIcon === "string" ? currentIcon : "";
         let categoriesHTML = "";
         for (const [category, emojis] of Object.entries(EMOJI_CATEGORIES)) {
             const emojisHTML = emojis.map(item =>
@@ -153,7 +186,7 @@ export class TagEditorDialog {
         return `
             <div class="at-icon-picker">
                 <button type="button" class="at-icon-toggle" id="iconToggle">
-                    <span id="iconDisplay">${currentIcon || "➕"}</span>
+                    <span id="iconDisplay">${foundry.utils.escapeHTML(currentIcon || "➕")}</span>
                 </button>
                 <button type="button" class="at-icon-clear" id="iconClear" title="${game.i18n.localize("AUDIO_TAGGER.ClearIcon")}">
                     <i class="fas fa-times"></i>
@@ -196,6 +229,10 @@ export class TagEditorDialog {
         const iconPreview = element.querySelector("#iconPreview");
         const namePreview = element.querySelector("#namePreview");
         const preview = element.querySelector("#tagPreview");
+        element.querySelector("#tagIsFolder")?.addEventListener("change", event => {
+            const choices = element.querySelector(".at-folder-memberships");
+            if (choices) choices.hidden = event.target.checked;
+        });
         const bgPicker = element.querySelector("#bgPicker");
         const textPicker = element.querySelector("#textPicker");
         const iconToggle = element.querySelector("#iconToggle");
@@ -355,14 +392,14 @@ export class TagEditorDialog {
             const color = preset.dataset.color;
             const picker = activeField === "bg" ? bgPicker : textPicker;
             picker.value = color;
-            picker.dispatchEvent(new Event("input", { bubbles: true }));
+            picker.dispatchEvent(new ownerDocument.defaultView.Event("input", { bubbles: true }));
         });
 
         element.querySelector("#presetCog")?.addEventListener("click", async () => {
             const { PaletteEditorDialog } = await import("./PaletteEditorDialog.js");
             const newPresets = await PaletteEditorDialog.open();
             if (newPresets) {
-                const presetsHTML = newPresets.map(c => `<div class="audio-tagger-color-preset" style="background-color: ${c}" data-color="${c}"></div>`).join("");
+                const presetsHTML = newPresets.map(c => normalizeHexColor(c)).map(c => `<button type="button" class="audio-tagger-color-preset" style="background-color: ${c}" data-color="${c}" aria-label="${c.toUpperCase()}"></button>`).join("");
                 element.querySelector("#colorPalette").innerHTML = presetsHTML;
             }
         });
@@ -377,7 +414,7 @@ export class TagEditorDialog {
      * Handles the save operation.
      * @private
      */
-    static async _handleSave(element, existingTag) {
+    static async _handleSave(element, existingTag, placementId = null) {
         const name = element.querySelector("#tagName").value.trim();
         if (!name) {
             ui.notifications.warn(game.i18n.localize("AUDIO_TAGGER.ErrorEmptyName"));
@@ -393,9 +430,11 @@ export class TagEditorDialog {
         };
 
         try {
-            const result = existingTag
-                ? await TagManager.updateTag(existingTag.uuid, tagData)
-                : await TagManager.createTag(tagData);
+            const membership = !tagData.isFolder && element.querySelector(".at-folder-memberships") ? {
+                parents: [...element.querySelectorAll('input[name="at-folder"]:checked')].map(input => input.value),
+                root: element.querySelector('input[name="at-root"]').checked
+            } : null;
+            const result = await TagManager.savePaletteTag(tagData, existingTag?.uuid, placementId, membership);
 
             if (TagManager.areNotificationsEnabled()) {
                 ui.notifications.info(game.i18n.localize(existingTag ? "AUDIO_TAGGER.TagUpdated" : "AUDIO_TAGGER.TagCreated"));

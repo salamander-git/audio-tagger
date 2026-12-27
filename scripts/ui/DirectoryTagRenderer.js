@@ -1,3 +1,4 @@
+import { tagBadge } from "./TagBadge.js";
 import { TagAssignmentManager } from "../features/TagAssignmentManager.js";
 import { TagManager } from "../core/TagManager.js";
 import { TagWizard } from "../features/TagWizard.js";
@@ -5,7 +6,7 @@ import { toElement } from "../core/constants.js";
 
 /**
  * Renders assigned tags for playlists and sounds in PlaylistDirectory.
- * Uses simple clear + append strategy within the render hook.
+ * Retains unchanged tag nodes across Foundry's partial renders.
  */
 export class DirectoryTagRenderer {
     /**
@@ -60,9 +61,8 @@ export class DirectoryTagRenderer {
             const allTags = [...playlistTags, ...soundTags];
 
             // Remove duplicates by UUID
-            const uniqueTags = allTags.filter((tag, idx, arr) =>
-                arr.findIndex(t => t.uuid === tag.uuid) === idx
-            );
+            const seen = new Set();
+            const uniqueTags = allTags.filter(tag => !seen.has(tag.uuid) && seen.add(tag.uuid));
 
             // Try .sound-playback first (Foundry v13), fallback to .sound-name
             this._renderTagsSimple(soundEl, uniqueTags, ".sound-playback");
@@ -124,45 +124,33 @@ export class DirectoryTagRenderer {
      * @private
      */
     static _renderTagsSimple(element, assignments, anchorSelector) {
-        // Remove existing container
-        const existing = element.querySelector(":scope > .audio-tagger-assigned-tags");
-        if (existing) existing.remove();
-
-        if (!assignments?.length) return;
+        let container = element.querySelector(":scope > .audio-tagger-assigned-tags");
+        if (!assignments?.length) { container?.remove(); return; }
 
         const anchor = element.querySelector(anchorSelector) || element.querySelector(".sound-name");
         if (!anchor) return;
 
-        const container = element.ownerDocument.createElement("div");
-        container.className = "audio-tagger-assigned-tags";
+        if (!container) {
+            container = element.ownerDocument.createElement("div");
+            container.className = "audio-tagger-assigned-tags";
+        }
+        if (anchor.nextElementSibling !== container) anchor.after(container);
+        const signature = JSON.stringify(assignments.map(assignment => {
+            const data = TagManager.getTag(assignment.uuid) || assignment.snapshot;
+            return [assignment.uuid, data?.name, data?.icon, data?.backgroundColor, data?.textColor];
+        }));
+        if (container.dataset.signature === signature) return;
+        container.dataset.signature = signature;
+        container.replaceChildren();
 
         for (const assignment of assignments) {
             const tag = TagManager.getTag(assignment.uuid);
             const data = tag || assignment.snapshot;
             if (!data) continue;
 
-            const span = element.ownerDocument.createElement("span");
-            span.className = "audio-tagger-assigned-tag";
-            span.style.backgroundColor = data.backgroundColor;
-            span.style.color = data.textColor;
-            span.title = data.name;
-
-            // Add icon if present
-            if (data.icon) {
-                const iconSpan = element.ownerDocument.createElement("span");
-                iconSpan.className = "at-tag-icon";
-                iconSpan.textContent = data.icon;
-                span.appendChild(iconSpan);
-            }
-
-            const nameSpan = element.ownerDocument.createElement("span");
-            nameSpan.textContent = data.name;
-            span.appendChild(nameSpan);
-
-            container.appendChild(span);
+            container.appendChild(tagBadge(element.ownerDocument, data, assignment.uuid));
         }
 
-        anchor.insertAdjacentElement("afterend", container);
     }
 
     /**
@@ -176,24 +164,7 @@ export class DirectoryTagRenderer {
         const data = tag || assignment.snapshot;
         if (!data) return null;
 
-        const span = ownerDocument.createElement("span");
-        span.className = "audio-tagger-assigned-tag";
-        span.style.backgroundColor = data.backgroundColor;
-        span.style.color = data.textColor;
-        span.title = data.name;
-        span.dataset.tagUuid = assignment.uuid;
-
-        // Add icon if present
-        if (data.icon) {
-            const iconSpan = ownerDocument.createElement("span");
-            iconSpan.className = "at-tag-icon";
-            iconSpan.textContent = data.icon;
-            span.appendChild(iconSpan);
-        }
-
-        const nameSpan = ownerDocument.createElement("span");
-        nameSpan.textContent = data.name;
-        span.appendChild(nameSpan);
+        const span = tagBadge(ownerDocument, data, assignment.uuid);
 
         // Remove button (GM only, if document provided)
         if (doc && game.user.isGM) {

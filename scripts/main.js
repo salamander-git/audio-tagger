@@ -1,3 +1,5 @@
+import { WorldCoordinator } from "./core/WorldCoordinator.js";
+import { AudioPlaybackManager } from "./features/AudioPlaybackManager.js";
 import { TagManager } from "./core/TagManager.js";
 import { TagEditorDialog } from "./ui/TagEditorDialog.js";
 import { PaletteEditorDialog } from "./ui/PaletteEditorDialog.js";
@@ -7,6 +9,7 @@ import { DirectoryTagRenderer } from "./ui/DirectoryTagRenderer.js";
 import { TagWizard } from "./features/TagWizard.js";
 import { SearchIntegration } from "./features/SearchIntegration.js";
 import { SmartPlaylistInjector } from "./features/SmartPlaylistInjector.js";
+import { installLocalClips } from "./ui/LocalClips.js";
 
 import {
     MODULE_ID,
@@ -47,8 +50,8 @@ function registerKeybindings() {
         editable: [{ key: "KeyO" }],
         restricted: false,
         reservedModifiers: [],
-        onDown: () => { PaletteRenderer._activePlaybackMode = "first"; },
-        onUp: () => { PaletteRenderer._activePlaybackMode = null; }
+        onDown: () => { PaletteRenderer.setPlaybackMode("first", true); },
+        onUp: () => { PaletteRenderer.setPlaybackMode("first", false); }
     });
 
     game.keybindings.register(MODULE_ID, KEYBIND_PLAY_LAST, {
@@ -57,8 +60,8 @@ function registerKeybindings() {
         editable: [{ key: "KeyL" }],
         restricted: false,
         reservedModifiers: [],
-        onDown: () => { PaletteRenderer._activePlaybackMode = "last"; },
-        onUp: () => { PaletteRenderer._activePlaybackMode = null; }
+        onDown: () => { PaletteRenderer.setPlaybackMode("last", true); },
+        onUp: () => { PaletteRenderer.setPlaybackMode("last", false); }
     });
 
     game.keybindings.register(MODULE_ID, KEYBIND_PLAY_RANDOM, {
@@ -67,25 +70,31 @@ function registerKeybindings() {
         editable: [{ key: "KeyK" }],
         restricted: false,
         reservedModifiers: [],
-        onDown: () => { PaletteRenderer._activePlaybackMode = "random"; },
-        onUp: () => { PaletteRenderer._activePlaybackMode = null; }
+        onDown: () => { PaletteRenderer.setPlaybackMode("random", true); },
+        onUp: () => { PaletteRenderer.setPlaybackMode("random", false); }
     });
 
+    window.addEventListener("blur", () => PaletteRenderer.resetPlaybackMode());
+    document.addEventListener("visibilitychange", () => { if (document.hidden) PaletteRenderer.resetPlaybackMode(); });
     log("Audio Tagger | Keybindings registered");
 }
+
+TagManager.cleanupAssignments = ids => TagAssignmentManager.cleanupReset(ids);
 
 Hooks.once("ready", async () => {
     log("Audio Tagger | Module ready");
 
+    installLocalClips();
+    WorldCoordinator.init(AudioPlaybackManager);
     TagManager.applyInitialSettings();
 
     try {
         if (isRecoveryGM()) {
             await TagManager.initializeDefaultTags();
             for (const playlist of game.playlists) {
-                await TagAssignmentManager.recoverTags(playlist);
-                for (const sound of playlist.sounds) {
-                    await TagAssignmentManager.recoverTags(sound);
+                for (const doc of [playlist, ...playlist.sounds]) {
+                    try { await TagAssignmentManager.recoverTags(doc); }
+                    catch (error) { console.error("Audio Tagger | Document recovery failed", doc.uuid, error); }
                 }
             }
         }
@@ -103,7 +112,7 @@ Hooks.once("ready", async () => {
 
 Hooks.on("audioTaggerTagUpdated", async (tag) => {
     try {
-        if (game.user.isGM) await TagAssignmentManager.syncTagSnapshots(tag.uuid);
+        if (isRecoveryGM()) await TagAssignmentManager.syncTagSnapshots(tag.uuid);
     } catch (error) {
         console.error("Audio Tagger | Tag snapshot synchronization failed", error);
         ui.notifications.error(game.i18n.localize("AUDIO_TAGGER.ErrorSaving"));
@@ -113,20 +122,19 @@ Hooks.on("audioTaggerTagUpdated", async (tag) => {
 });
 
 Hooks.on("audioTaggerTagDeleted", async (tag) => {
-    if (!game.user.isGM) return;
+    if (!isRecoveryGM()) return;
 
     log(`Audio Tagger | Removing tag '${tag.name}' from all documents...`);
     const documents = TagAssignmentManager.getDocumentsWithTag(tag.uuid);
 
     try {
-        for (const doc of documents) await TagAssignmentManager.unassignTag(doc, tag.uuid, true);
+        await TagAssignmentManager.cleanupDeletedTag(tag.uuid);
+        if (documents.length > 0 && TagManager.areNotificationsEnabled()) {
+            ui.notifications.warn(game.i18n.format("AUDIO_TAGGER.TagDeletedWarning", { count: documents.length }));
+        }
     } catch (error) {
         console.error("Audio Tagger | Tag assignment cleanup failed", error);
-        ui.notifications.error(game.i18n.localize("AUDIO_TAGGER.ErrorSaving"));
-    }
-
-    if (documents.length > 0 && TagManager.areNotificationsEnabled()) {
-        ui.notifications.warn(game.i18n.format("AUDIO_TAGGER.TagDeletedWarning", { count: documents.length }));
+        ui.notifications.error(game.i18n.localize("AUDIO_TAGGER.CleanupPending"));
     }
 
     TagManager.requestRender();
@@ -160,11 +168,6 @@ Hooks.on("audioTaggerRefresh", () => {
     for (const [app, element] of directories) {
         if (!element.isConnected) continue;
         renderDirectory(app, element);
-        // Re-evaluate an active native search after names/assignments change.
-        const input = element.querySelector('input[name="search"]');
-        if (input?.value) {
-            input.dispatchEvent(new element.ownerDocument.defaultView.Event("input", { bubbles: true }));
-        }
     }
 });
 
@@ -176,10 +179,9 @@ function isRecoveryGM() {
 for (const type of ["Playlist", "PlaylistSound"]) {
     for (const event of ["create", "update", "delete"]) {
         Hooks.on(event + type, (doc, changes) => {
-            if (event === "update" && !Object.keys(changes || {}).some(key =>
-                key === "name" || key === "sounds" || key === "flags" || key.startsWith("flags."))) return;
+            if (event === "update" && !SearchIntegration.affectsDocumentSearch(changes)) return;
             TagAssignmentManager.invalidateIndex();
-            SearchIntegration.invalidateDocument(doc);
+            SearchIntegration.invalidateDocument(doc, event === "update" ? changes : undefined);
             TagManager.requestRender();
         });
     }
@@ -207,18 +209,23 @@ function registerAPI() {
     if (!module) return;
 
     module.api = {
-        getTags: () => TagManager.getSortedTags(),
-        getTag: (uuid) => TagManager.getTag(uuid),
+        getTags: () => foundry.utils.deepClone(TagManager.getSortedTags()),
+        getTag: (uuid) => foundry.utils.deepClone(TagManager.getTag(uuid)),
+        getPalettePlacements: () => TagManager.getPalettePlacements(),
+        transferPalettePlacement: (options) => TagManager.transferPalettePlacement(options),
+        removePalettePlacement: (id) => TagManager.removePalettePlacement(id),
+        getTagFolders: (uuid) => TagManager.getTagFolders(uuid),
+        setTagFolders: (uuid, parents, showAtRoot = false) => TagManager.setTagFolders(uuid, parents, showAtRoot),
         createTag: (tagData) => TagManager.createTag(tagData),
         updateTag: (uuid, updates) => TagManager.updateTag(uuid, updates),
         deleteTag: (uuid) => TagManager.deleteTag(uuid),
-        openEditor: (tag = null) => TagEditorDialog.open(tag),
+        openEditor: (tag = null, placementId = null) => TagEditorDialog.open(tag, placementId),
         openPaletteEditor: () => PaletteEditorDialog.open(),
         getColorPresets: () => TagManager.getColorPresets(),
         saveColorPresets: (presets) => TagManager.saveColorPresets(presets),
         assignTag: (doc, tagId) => TagAssignmentManager.assignTag(doc, tagId),
         unassignTag: (doc, tagId) => TagAssignmentManager.unassignTag(doc, tagId),
-        getAssignedTags: (doc) => TagAssignmentManager.getAssignedTags(doc),
+        getAssignedTags: (doc) => foundry.utils.deepClone(TagAssignmentManager.getAssignedTags(doc)),
         getDocumentsWithTag: (tagId) => TagAssignmentManager.getDocumentsWithTag(tagId),
         toggleWizard: () => TagWizard.toggle(),
         isWizardActive: () => TagWizard.isWizardActive()

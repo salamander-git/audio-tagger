@@ -75,8 +75,10 @@ export class TagWizard {
             const draft = this._getDraft(doc);
             let ac = this.autocompletes.get(header);
             if (!ac) {
-                const button = root.ownerDocument.createElement("i");
-                button.className = "fas fa-plus at-header-add-btn";
+                const button = root.ownerDocument.createElement("button");
+                button.type = "button";
+                button.className = "inline-control fas fa-plus at-header-add-btn";
+                button.setAttribute("aria-label", game.i18n.localize("AUDIO_TAGGER.AddTag"));
                 button.dataset.documentUuid = doc.uuid;
                 button.title = game.i18n.localize("AUDIO_TAGGER.AddTag");
                 header.prepend(button);
@@ -103,6 +105,7 @@ export class TagWizard {
     }
 
     static _refreshDocument(uuid) {
+        this._updateWizardButtons();
         for (const ac of this.autocompletes.values()) {
             if (ac.document.uuid !== uuid) continue;
             ac._renderVisualTags();
@@ -117,12 +120,13 @@ export class TagWizard {
         let notification;
         if (TagManager.areNotificationsEnabled()) notification = ui.notifications.info(game.i18n.localize("AUDIO_TAGGER.WizardSaving"), { permanent: true });
         try {
-            const pending = [...this.drafts];
+            const pending = [...this.drafts].filter(([, { selectedUuids, baseline }]) =>
+                selectedUuids.size !== baseline.size || [...selectedUuids].some(id => !baseline.has(id)));
+            const changes = pending.values();
             const failures = [];
             // Bound writes and wait for every worker before cleanup or retry.
             await Promise.all(Array.from({ length: Math.min(4, pending.length) }, async () => {
-                while (pending.length) {
-                    const [uuid, draft] = pending.shift();
+                for (const [uuid, draft] of changes) {
                     const doc = fromUuidSync(uuid);
                     if (!doc) continue;
                     try {
@@ -152,14 +156,38 @@ export class TagWizard {
         }
     }
 
+    static cancel() {
+        if (this.isSaving) return;
+        this.isActive = false;
+        for (const ac of this.autocompletes.values()) ac.destroy();
+        this.autocompletes.clear();
+        this.drafts.clear();
+        this.viewStates.clear();
+        for (const root of this.roots.values()) root.querySelectorAll(".audio-tagger-assigned-tags[data-document-uuid]").forEach(el => el.remove());
+        this._updateWizardButtons();
+        TagManager.requestRender();
+    }
+
     static _updateWizardButtons() {
+        let count = 0;
+        for (const { selectedUuids, baseline } of this.drafts.values()) {
+            for (const id of selectedUuids) if (!baseline.has(id)) count++;
+            for (const id of baseline) if (!selectedUuids.has(id)) count++;
+        }
         for (const root of this.roots.values()) {
             const button = root.querySelector("#at-wizard-btn");
             if (!button) continue;
             button.disabled = this.isSaving;
             button.classList.toggle("active", this.isActive);
             button.querySelector("i").className = this.isActive ? "fas fa-save" : "fas fa-wand-magic-sparkles";
-            button.title = game.i18n.localize(this.isActive ? "AUDIO_TAGGER.Save" : "AUDIO_TAGGER.TagWizard");
+            const label = this.isSaving ? game.i18n.localize("AUDIO_TAGGER.WizardSaving")
+                : this.isActive ? game.i18n.format("AUDIO_TAGGER.SaveChanges", { count })
+                : game.i18n.localize("AUDIO_TAGGER.TagWizard");
+            button.title = label;
+            const text = button.querySelector(".at-wizard-label");
+            if (text) text.textContent = label;
+            const cancel = root.querySelector(".at-wizard-cancel");
+            if (cancel) { cancel.hidden = !this.isActive; cancel.disabled = this.isSaving; }
         }
     }
 

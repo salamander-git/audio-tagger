@@ -1,5 +1,7 @@
 import { TagManager } from "../core/TagManager.js";
 import { MODULE_ID, FLAG_TAGS, FLAG_SEARCH, log } from "../core/constants.js";
+import { normalizeTagData, validTagId } from "../core/TagData.js";
+import { FoundryCompat } from "../core/FoundryCompat.js";
 
 /**
  * Manages tag assignments to Playlist and PlaylistSound documents.
@@ -46,22 +48,6 @@ export class TagAssignmentManager {
     }
 
     /**
-     * Remove a document from the tag index.
-     * @param {string} tagUuid 
-     * @param {string} documentUuid 
-     * @private
-     */
-    static _removeFromIndex(tagUuid, documentUuid) {
-        const set = this._tagIndex.get(tagUuid);
-        if (set) {
-            set.delete(documentUuid);
-            if (set.size === 0) {
-                this._tagIndex.delete(tagUuid);
-            }
-        }
-    }
-
-    /**
      * Assign a tag to a document.
      * @param {Document} document - Playlist or PlaylistSound
      * @param {string} tagUuid - Tag UUID
@@ -92,16 +78,21 @@ export class TagAssignmentManager {
     }
 
     static async _writeAssignments(document, assignments) {
-        const current = this.getAssignedTags(document);
-        const search = assignments.map(a => (TagManager.getTag(a.uuid)?.name || a.snapshot?.name || "").toLowerCase())
+        const current = document.getFlag(MODULE_ID, FLAG_TAGS) || [];
+        const search = assignments.map(a => {
+            const name = TagManager.getTag(a.uuid)?.name || a.snapshot?.name;
+            return typeof name === "string" ? name.toLowerCase() : "";
+        })
             .filter(Boolean).join(" ");
         const changes = {};
         const prefix = "flags." + MODULE_ID + ".";
         if (JSON.stringify(current) !== JSON.stringify(assignments)) {
-            changes[prefix + (assignments.length ? FLAG_TAGS : "-=" + FLAG_TAGS)] = assignments.length ? assignments : null;
+            Object.assign(changes, assignments.length ? { [prefix + FLAG_TAGS]: assignments } : FoundryCompat.unsetFlagUpdate(FLAG_TAGS));
         }
+        // Retain the serialized flag for older compendiums and external consumers.
+        // Runtime search reads live assignments, so no separate updater is needed.
         if (document.getFlag(MODULE_ID, FLAG_SEARCH) !== (search || undefined)) {
-            changes[prefix + (search ? FLAG_SEARCH : "-=" + FLAG_SEARCH)] = search || null;
+            Object.assign(changes, search ? { [prefix + FLAG_SEARCH]: search } : FoundryCompat.unsetFlagUpdate(FLAG_SEARCH));
         }
         if (Object.keys(changes).length) {
             await document.update(changes);
@@ -113,6 +104,9 @@ export class TagAssignmentManager {
 
     /** Merge only the user's changes into the latest flags. */
     static applySelection(document, selected, baseline, { emitRemoved = true } = {}) {
+        if (!document || document.isOwner === false) return Promise.reject(new Error("Document unavailable or permission denied"));
+        if (![selected, baseline].every(value => Array.isArray(value) || value instanceof Set)
+            || ![...selected, ...baseline].every(validTagId)) return Promise.reject(new TypeError("Invalid tag selection"));
         const desired = new Set(selected);
         const initial = new Set(baseline);
         return this._enqueueDocument(document, async () => {
@@ -156,7 +150,11 @@ export class TagAssignmentManager {
      */
     static getAssignedTags(document) {
         if (!document) return this._emptyAssignments;
-        return document.getFlag(MODULE_ID, FLAG_TAGS) || this._emptyAssignments;
+        const assignments = document.getFlag(MODULE_ID, FLAG_TAGS);
+        if (!Array.isArray(assignments)) return this._emptyAssignments;
+        // Preserve identity for search caches when data already passes validation.
+        const valid = a => a && validTagId(a.uuid);
+        return assignments.every(valid) ? assignments : assignments.filter(valid);
     }
 
     /**
@@ -184,28 +182,45 @@ export class TagAssignmentManager {
         return results;
     }
 
-    /**
-     * Update the search flag for native Foundry search.
-     * Stores normalized lowercase tag names as space-separated string.
-     * @param {Document} document
-     */
-    static updateSearchFlag(document) {
-        return this._enqueueDocument(document, () => this._writeAssignments(document, this.getAssignedTags(document)));
-    }
-
     static async syncTagSnapshots(tagUuid) {
         const documents = this.getDocumentsWithTag(tagUuid);
-        for (const doc of documents) {
-            await this._enqueueDocument(doc, async () => {
-                const tag = TagManager.getTag(tagUuid);
-                if (!tag) return;
-                const assignments = foundry.utils.deepClone(this.getAssignedTags(doc));
-                for (const assignment of assignments) {
-                    if (assignment.uuid === tagUuid) assignment.snapshot = this._snapshot(tag);
-                }
-                await this._writeAssignments(doc, assignments);
-            });
+        await this._visitDocuments(documents, doc => this._enqueueDocument(doc, async () => {
+            const tag = TagManager.getTag(tagUuid);
+            if (!tag) return;
+            const assignments = foundry.utils.deepClone(this.getAssignedTags(doc));
+            for (const assignment of assignments) {
+                if (assignment.uuid === tagUuid) assignment.snapshot = this._snapshot(tag);
+            }
+            await this._writeAssignments(doc, assignments);
+        }));
+    }
+
+    static async cleanupReset(ids) {
+        const affected = [];
+        for (const playlist of game.playlists) {
+            for (const doc of [playlist, ...playlist.sounds]) {
+                if (this.getAssignedTags(doc).some(a => ids.has(a.uuid)) || this._documentWrites.has(doc.uuid)) affected.push(doc);
+            }
         }
+        await this._visitDocuments(affected, doc => this._enqueueDocument(doc, () =>
+            this._writeAssignments(doc, this.getAssignedTags(doc).filter(a => !ids.has(a.uuid)))));
+    }
+
+    static async cleanupDeletedTag(tagUuid) {
+        await this._visitDocuments(this.getDocumentsWithTag(tagUuid), doc => this.unassignTag(doc, tagUuid, true));
+    }
+
+    /** Bound socket traffic while attempting every document, even after errors. */
+    static async _visitDocuments(documents, operation) {
+        const iterator = documents.values(), errors = [];
+        const worker = async () => {
+            for (const doc of iterator) {
+                try { await operation(doc); }
+                catch (error) { errors.push(error); }
+            }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, documents.length) }, worker));
+        if (errors.length) throw new AggregateError(errors, "Some tag documents could not be updated");
     }
 
     /**
@@ -219,26 +234,30 @@ export class TagAssignmentManager {
 
     static async _recoverTags(document) {
         const assignments = this.getAssignedTags(document);
-        if (assignments.length === 0) return;
 
-        let changed = false;
+        let changed = JSON.stringify(assignments) !== JSON.stringify(document.getFlag(MODULE_ID, FLAG_TAGS) || []);
         const newAssignments = [];
 
         for (const assignment of assignments) {
+            if (TagManager.isTagDeleted(assignment.uuid)) { changed = true; continue; }
             const allTags = TagManager.getTags();
             if (allTags[assignment.uuid]) {
-                newAssignments.push(assignment);
+                const snapshot = this._snapshot(allTags[assignment.uuid]);
+                if (JSON.stringify(assignment.snapshot) !== JSON.stringify(snapshot)) changed = true;
+                newAssignments.push({ ...assignment, snapshot });
                 continue;
             }
 
-            const snapshot = assignment.snapshot;
-            if (!snapshot) {
+            let snapshot;
+            try { snapshot = normalizeTagData(assignment.snapshot); }
+            catch {
+                console.warn("Audio Tagger | Skipping invalid imported tag", document.uuid, assignment.uuid);
                 changed = true;
                 continue;
             }
 
             const existingTag = Object.values(allTags).find(
-                t => t.name.toLowerCase() === snapshot.name.toLowerCase()
+                t => typeof t.name === "string" && t.name.toLowerCase() === snapshot.name.toLowerCase()
             );
 
             if (existingTag) {

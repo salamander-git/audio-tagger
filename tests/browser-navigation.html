@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Audio Tagger navigation regression</title>
+<link rel="stylesheet" href="../styles/style.css">
+<style>
+  * { box-sizing: border-box; }
+  body { background: #24232b; color: white; font: 14px Arial; margin: 24px; }
+  #fixture { width: 320px; margin-top: 16px; }
+  #run { width: auto; }
+  #results { white-space: pre-wrap; }
+  .fas::before { content: "+"; }
+</style>
+<h1>Real Sortable navigation checks</h1>
+<p>Isolated browser fixture. Uses the module's real palette and persistence code with in-memory world settings. No Foundry world data is accessed.</p>
+<button id="run">Run navigation checks</button>
+<pre id="results">Ready</pre>
+<section id="fixture"><input name="search"><div class="global-volume"></div></section>
+<script type="module">
+import { TagManager } from "../scripts/core/TagManager.js";
+import { PaletteRenderer } from "../scripts/ui/PaletteRenderer.js";
+const locale = await (await fetch("../lang/en.json")).json();
+const settings = new Map(), registrations = new Map();
+const app = { element: document.querySelector("#fixture") };
+const output = document.querySelector("#results");
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const check = (message, condition) => { if (!condition) throw new Error(message); output.textContent += `PASS ${message}\n`; };
+globalThis.foundry = {
+  utils: { deepClone: value => structuredClone(value), randomID: () => crypto.randomUUID(),
+    escapeHTML: value => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;") },
+  applications: { api: { ApplicationV2: class {} } }
+};
+globalThis.Hooks = { callAll(name) { if (name === "audioTaggerRefresh") PaletteRenderer.render(app.element, app); } };
+globalThis.ui = { notifications: { error: message => { output.textContent += `ERROR ${message}\n`; }, info() {}, warn() {} } };
+globalThis.game = {
+  user: { isGM: true }, playlists: [],
+  i18n: { localize: key => key.split(".").reduce((value, part) => value?.[part], locale) || key },
+  settings: {
+    register(_module, key, config) { registrations.set(key, config); settings.set(key, structuredClone(config.default)); },
+    registerMenu() {}, get(_module, key) { return settings.get(key); },
+    async set(_module, key, value) { settings.set(key, structuredClone(value)); registrations.get(key)?.onChange?.(value); return value; }
+  }
+};
+TagManager.registerSettings();
+function reset() {
+  settings.set("tagState", {});
+  const tag = (uuid, isFolder = false) => ({ uuid, name: uuid, isFolder, backgroundColor: "#476b85", textColor: "#fff", order: 0 });
+  settings.set("tags", { Music: tag("Music", true), Battle: tag("Battle", true), Atmosphere: tag("Atmosphere", true), Theme: tag("Theme"), Rain: tag("Rain") });
+  settings.set("tagHierarchy", { Theme: "Music" });
+  settings.set("folderLayout", {});
+  settings.set("compactFolders", ["Battle", "Atmosphere"]);
+  settings.set("paletteCollapsed", false);
+  TagManager._invalidateCache();
+  PaletteRenderer.render(app.element, app);
+}
+function item(uuid, parent = "") {
+  const group = parent ? app.element.querySelector(`[data-uuid="${parent}"] > .at-folder-children`) : app.element.querySelector("#at-list");
+  return [...group.children].find(el => el.dataset.uuid === uuid);
+}
+function point(el) {
+  const box = el.getBoundingClientRect();
+  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+}
+const pointer = (target, type, x, y, ctrlKey = false) => target.dispatchEvent(new PointerEvent(type, {
+  bubbles: true, cancelable: true, pointerId: 1, pointerType: "mouse", isPrimary: true,
+  button: 0, buttons: type === "pointerup" ? 0 : 1, clientX: x, clientY: y, ctrlKey
+}));
+async function drag(source, target, { startCtrl = false, endCtrl = false, cancel = false } = {}) {
+  const from = point(source.querySelector(":scope > .at-item-content") || source), to = point(target);
+  pointer(source, "pointerdown", from.x, from.y, startCtrl);
+  pointer(document, "pointermove", from.x + 8, from.y, startCtrl);
+  await pause(35);
+  for (let step = 1; step <= 16; step++) {
+    pointer(document, "pointermove", from.x + (to.x - from.x) * step / 16,
+      from.y + (to.y - from.y) * step / 16, step > 8 ? endCtrl : startCtrl);
+    await pause(18);
+  }
+  if (cancel) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  pointer(document, "pointerup", to.x, to.y, endCtrl);
+  // Synthetic pointer events do not generate compatibility mouse events.
+  document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true,
+    clientX: to.x, clientY: to.y, ctrlKey: endCtrl }));
+  await pause(220);
+  await TagManager._writes;
+}
+reset();
+document.querySelector("#run").addEventListener("click", async event => {
+  event.target.disabled = true;
+  output.textContent = "";
+  try {
+    reset();
+    await drag(item("Theme", "Music"), item("Battle").querySelector(":scope > .at-item-content"), { endCtrl: true });
+    check("Ctrl pressed during drag preserves source and copies into compact folder",
+      TagManager.getTagFolders("Theme").includes("Music") && TagManager.getTagFolders("Theme").includes("Battle"));
+    check("compact target remains compact", item("Battle").classList.contains("at-folder-compact"));
+    await drag(item("Theme", "Battle"), item("Rain"), { endCtrl: true });
+    check("copy from a compact folder to root retains both folder appearances",
+      TagManager.getTagParent("Theme") === null && TagManager.getTagFolders("Theme").length === 2);
+    await drag(item("Theme", "Music"), item("Atmosphere").querySelector(":scope > .at-item-content"), { startCtrl: true, endCtrl: false });
+    check("Ctrl released before drop moves one appearance and preserves the other",
+      !TagManager.getTagFolders("Theme").includes("Music") && TagManager.getTagFolders("Theme").includes("Battle")
+      && TagManager.getTagFolders("Theme").includes("Atmosphere"));
+    await drag(item("Rain"), item("Music").querySelector(":scope > .at-item-content"), { endCtrl: true, cancel: true });
+    check("Escape cancels without adding a placement", TagManager.getTagFolders("Rain").length === 0);
+    await drag(item("Music"), item("Battle").querySelector(":scope > .at-item-content"), { endCtrl: true });
+    check("Ctrl copies folders with independent placement identities", Object.values(TagManager.getPalettePlacements()).filter(node => node.tagUuid === "Music").length === 2);
+    const themeCopies = Object.values(TagManager.getPalettePlacements()).filter(node => node.tagUuid === "Theme");
+    const folderCopy = themeCopies.find(node => node.parentId === "Atmosphere");
+    await TagManager.savePaletteTag({ ...TagManager.getTag("Theme"), isFolder: true }, "Theme", folderCopy.id);
+    check("changing one copy into a folder preserves every other copy",
+      Object.values(TagManager.getPalettePlacements()).filter(node => node.tagUuid === "Theme").length === themeCopies.length
+      && themeCopies.filter(node => node.id !== folderCopy.id).every(node => !TagManager.getPlacement(node.id).isFolder));
+    await TagManager.transferPalettePlacement({ placementId: "Rain", toParent: folderCopy.id });
+    await TagManager.setFolderCompact("Atmosphere", false);
+    check("only the chosen folder copy contains Rain", TagManager.getPlacement("Rain").parentId === folderCopy.id
+      && app.element.querySelector('[data-uuid="Rain"]').parentElement.closest('.at-folder').dataset.placementId === folderCopy.id);
+    const sameRootCopy = await TagManager.transferPalettePlacement({ placementId: themeCopies.find(node => !node.parentId).id, copy: true });
+    check("copies can coexist at the same level", TagManager.getPlacement(sameRootCopy).parentId === "");
+    await TagManager.removePalettePlacement(sameRootCopy);
+    check("removing a copy retains the shared tag", !!TagManager.getTag("Theme") && !TagManager.getPlacement(sameRootCopy));
+    check("cleanup removes drag badges and clones", !document.querySelector(".at-drag-badge, .audio-tagger-fallback"));
+    output.textContent += "ALL PASSED\n";
+  } catch (error) {
+    output.textContent += `FAIL ${error.stack}\n`;
+  } finally { event.target.disabled = false; }
+});
+</script>
+</html>

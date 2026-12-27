@@ -3,6 +3,7 @@
 
 # Keep development files in Git, but omit them from source archives.
 /tests export-ignore
+/docs export-ignore
 /tools export-ignore
 /node_modules export-ignore
 /dist export-ignore

@@ -29,6 +29,7 @@
   import { TagManager } from "../scripts/core/TagManager.js";
   import Sortable from "../scripts/vendor/sortable.complete.esm.js";
   const locale = await (await fetch("../lang/ru.json")).json();
+  globalThis.foundry = { utils: { escapeHTML: value => String(value).replaceAll("&", "&amp;").replaceAll('"', "&quot;") } };
   globalThis.game = {
     user: { isGM: true },
     i18n: { localize: key => key.split(".").reduce((v, part) => v?.[part], locale) || key }
@@ -41,11 +42,11 @@
   fixture.innerHTML = view._buildPaletteHTML();
   const list = fixture.querySelector("#at-list");
   list.innerHTML = ["Battle", "Mountains", "City", "Tavern", "Forest", "Ocean"]
-    .map(name => `<div class="audio-tagger-item" data-uuid="${name}">${name}</div>`).join("");
+    .map(name => `<div class="audio-tagger-item" data-uuid="${name}" data-placement-id="${name}">${name}</div>`).join("");
   view._elements = { list, html: null };
   view._createSortable(list, true);
   // The test ends in place: no world persistence or rerender is needed.
-  TagManager.saveLayout = async () => {};
+  TagManager.transferPalettePlacement = async () => {};
   const legacy = document.createElement("style");
   document.head.append(legacy);
   const pause = ms => new Promise(resolve => setTimeout(resolve, ms));

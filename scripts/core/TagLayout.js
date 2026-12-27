@@ -3,16 +3,18 @@
  * is preserved so layouts saved before siblingOrder was introduced still work.
  */
 export function normalizeHierarchy(hierarchy, tags) {
-    const result = {};
+    const result = {}, acyclic = new Map();
     for (const [child, parent] of Object.entries(hierarchy || {})) {
         if (!tags[child] || !tags[parent]?.isFolder || child === parent) continue;
         const visited = new Set([child]);
         let ancestor = parent;
-        while (ancestor && !visited.has(ancestor)) {
+        while (ancestor && !visited.has(ancestor) && !acyclic.has(ancestor)) {
             visited.add(ancestor);
             ancestor = hierarchy[ancestor];
         }
-        if (!ancestor) result[child] = parent;
+        const valid = !ancestor || acyclic.get(ancestor) === true;
+        for (const id of visited) acyclic.set(id, valid);
+        if (valid) result[child] = parent;
     }
     return result;
 }

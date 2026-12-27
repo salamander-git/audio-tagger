@@ -1,6 +1,21 @@
 import { TagManager } from "../core/TagManager.js";
 import { TagAssignmentManager } from "./TagAssignmentManager.js";
-import { log, toElement } from "../core/constants.js";
+import { CLIP_SETTINGS_FLAG, hasSavedClip, normalizeClipSettings } from "../audio/ClipTimeline.js";
+import { MODULE_ID, log, toElement } from "../core/constants.js";
+import { FoundryCompat } from "../core/FoundryCompat.js";
+
+// Compare saved profiles without loading or decoding the source audio.
+function soundKey(sound) {
+    if (!hasSavedClip(sound)) return JSON.stringify([sound.path]);
+    const profile = sound.getFlag(MODULE_ID, CLIP_SETTINGS_FLAG);
+    try {
+        const clip = normalizeClipSettings(profile, profile.endSec ?? Number.MAX_VALUE);
+        return JSON.stringify([sound.path, clip]);
+    } catch {
+        // Preserve malformed imported profiles separately from ordinary tracks.
+        return JSON.stringify([sound.path, Object.entries(profile).sort(([a], [b]) => a.localeCompare(b))]);
+    }
+}
 
 /**
  * SmartPlaylistInjector - Injects Smart Playlist UI into PlaylistConfig dialog.
@@ -74,12 +89,12 @@ export class SmartPlaylistInjector {
             const isSelected = selectedTags.has(tag.uuid);
             const iconHTML = tag.icon ? `<span class="at-tag-icon">${foundry.utils.escapeHTML(tag.icon)}</span>` : "";
             return `
-                <span class="at-smart-tag${isSelected ? " selected" : ""}" 
-                      data-uuid="${tag.uuid}"
+                <button type="button" class="at-smart-tag${isSelected ? " selected" : ""}" aria-pressed="${isSelected}"
+                      data-uuid="${foundry.utils.escapeHTML(tag.uuid)}"
                       style="background-color: ${tag.backgroundColor}; color: ${tag.textColor};"
                       title="${foundry.utils.escapeHTML(tag.name)}">
                     ${iconHTML}<span class="at-tag-name">${foundry.utils.escapeHTML(tag.name)}</span>
-                </span>
+                </button>
             `;
         }).join("");
 
@@ -127,6 +142,7 @@ export class SmartPlaylistInjector {
                     selectedTags.add(uuid);
                     tagEl.classList.add("selected");
                 }
+                tagEl.setAttribute("aria-pressed", String(selectedTags.has(uuid)));
             });
         });
 
@@ -151,6 +167,7 @@ export class SmartPlaylistInjector {
                 await this._populatePlaylist(playlist, exclusive, selectedTags);
                 for (const tagEl of section.querySelectorAll(".at-smart-tag")) {
                     tagEl.classList.toggle("selected", selectedTags.has(tagEl.dataset.uuid));
+                    tagEl.setAttribute("aria-pressed", String(selectedTags.has(tagEl.dataset.uuid)));
                 }
             } catch (error) {
                 console.error("Audio Tagger | Smart playlist update failed", error);
@@ -178,13 +195,13 @@ export class SmartPlaylistInjector {
             return;
         }
 
-        // Get existing sound paths in playlist
-        const existingPaths = new Set(playlist.sounds.map(s => s.path));
+        const existingSounds = new Set(playlist.sounds.map(soundKey));
 
         // Filter out sounds already in playlist
         const newSounds = matchingSounds.filter(sound => {
-            if (existingPaths.has(sound.path)) return false;
-            existingPaths.add(sound.path);
+            const key = soundKey(sound);
+            if (existingSounds.has(key)) return false;
+            existingSounds.add(key);
             return true;
         });
 
@@ -195,17 +212,8 @@ export class SmartPlaylistInjector {
             return;
         }
 
-        // Create sound data for the playlist - copy ALL properties from source sounds
-        const soundData = newSounds.map(sound => ({
-            name: sound.name,
-            path: sound.path,
-            volume: sound.volume,
-            repeat: sound.repeat,
-            fade: sound.fade,
-            description: sound.description || "",
-            // Copy flags including tags
-            flags: foundry.utils.deepClone(sound.flags) || {}
-        }));
+        // Public serialization preserves channel and future schema fields as well as module flags.
+        const soundData = newSounds.map(sound => FoundryCompat.playlistSoundData(sound));
 
         // Add sounds to playlist
         const createdSounds = await playlist.createEmbeddedDocuments("PlaylistSound", soundData);
@@ -231,23 +239,15 @@ export class SmartPlaylistInjector {
      */
     static _findMatchingSounds(tagUuids, exclusive) {
         const results = [];
-        const selectedSet = new Set(tagUuids);
+        const required = [...new Set(tagUuids)];
 
         for (const playlist of game.playlists) {
             for (const sound of playlist.sounds) {
                 const assignments = TagAssignmentManager.getAssignedTags(sound);
                 const soundTagUuids = new Set(assignments.map(a => a.uuid));
 
-                if (exclusive) {
-                    // Exclusive: sound must have EXACTLY the selected tags
-                    if (soundTagUuids.size !== selectedSet.size) continue;
-                    const allMatch = [...selectedSet].every(uuid => soundTagUuids.has(uuid));
-                    if (allMatch) results.push(sound);
-                } else {
-                    // Inclusive: sound must have ALL selected tags (can have more)
-                    const hasAll = [...selectedSet].every(uuid => soundTagUuids.has(uuid));
-                    if (hasAll) results.push(sound);
-                }
+                if (exclusive && soundTagUuids.size !== required.length) continue;
+                if (required.every(uuid => soundTagUuids.has(uuid))) results.push(sound);
             }
         }
 

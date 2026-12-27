@@ -1,0 +1,109 @@
+<!doctype html><meta charset="utf-8"><title>Waveform architecture checks</title>
+<style>body{background:#181b22;color:#e8eef7;font:16px system-ui;max-width:1000px;margin:40px auto}section{background:#222b3b;padding:18px;margin:18px 0;border-radius:8px}svg{width:100%;height:75px;background:#172333;fill:#c8e7ed}small{color:#b7c4d9}pre{white-space:pre-wrap}h2{font-size:18px}</style>
+<h1>Проверка принципов построения волны</h1>
+<p>Синтетические файлы: противофазный сигнал 12 кГц и двухчасовая запись.</p>
+<section><h2>Исходный сигнал 48 кГц, два канала</h2><svg id="reference" viewBox="0 0 1024 32" preserveAspectRatio="none"><path/></svg><small>Контрольная волна: полная полоса частот.</small></section>
+<section><h2>Тот же сигнал: данные волны, подготовленные порциями</h2><svg id="precomputed" viewBox="0 0 1024 32" preserveAspectRatio="none"><path/></svg><small>Пики сохранены во всех каналах. Браузер не декодирует аудио.</small></section>
+<section><h2>Двухчасовой файл</h2><p id="long">Проверка…</p><small>Загрузка компактных пиков и масштабирование без загрузки аудиофайла.</small></section>
+<p id="outcome">Проверки выполняются…</p><details><summary>Подробный отчёт</summary><pre id="result"></pre></details>
+<script type="module">
+import { WaveformLoader, waveformWindow } from "/scripts/ui/WaveformSource.js";
+import { waveformPeaks, waveformPath } from "/scripts/ui/AudioWaveform.js";
+const report={checks:[],errors:[]};
+const check=(name,passed)=>{report.checks.push({name,passed:!!passed});if(!passed)throw Error(name);};
+try{
+  const asset="/fixtures/antiphase-highband.wav";
+  const original=await new OfflineAudioContext(2,1,48000).decodeAudioData(await (await fetch(asset)).arrayBuffer());
+  const reference=await waveformPeaks(original);
+  document.querySelector('#reference path').setAttribute('d',waveformPath(reference));
+  check('native full-band reference has audible peaks',Math.max(...reference)>.79);
+  const reduced=await new WaveformLoader({precomputed:false}).load(asset,{durationSec:1.25});
+  report.reducedRatePeak=Math.max(...reduced.peaks);
+  check('reproduced general high-frequency loss in reduced-rate fallback',report.reducedRatePeak<.1);
+  let audioDownloads=0,decoders=0;
+  const loader=new WaveformLoader({fetch:(path,options)=>{
+    if(!path.endsWith('.at-waveform.json')&&options.method!=='HEAD')audioDownloads++;
+    return fetch(path,options);
+  },createContext:()=>{decoders++;throw Error('Precomputed path may not decode audio');}});
+  const peaks=await loader.load(asset,{durationSec:1.25});
+  document.querySelector('#precomputed path').setAttribute('d',waveformPath(waveformWindow(peaks).peaks));
+  check('precomputed waveform retains full-band peaks in antiphase channels',Math.min(...peaks.peaks)>.79);
+  const long=await loader.load('/fixtures/two-hours.mp3',{durationSec:7200});
+  check('two-hour waveform loads through actual HTTP with file validators',long.origin==='precomputed'&&long.durationSec===7200);
+  for(const [start,end]of [[0,7200],[3599,3601],[7199.9,7200]])check(`zoom ${start}..${end}`,waveformWindow(long,start,end).peaks.length>0);
+  check('no browser audio download or decode for either precomputed asset',audioDownloads===0&&decoders===0);
+  document.querySelector('#long').textContent=`Готово: ${long.peaks.length} пиков; загрузок аудио: ${audioDownloads}; декодирований в браузере: ${decoders}.`;
+  report.audioDownloads=audioDownloads;report.browserDecodes=decoders;
+}catch(error){report.errors.push(error.message);}
+
+// Exercise real browser decoding independently of the precomputed-path checks above.
+// Fixtures contain only generated tones; no user audio is loaded by this harness.
+const fallbackFixtures=[
+  {file:'mono-22050.wav',format:'WAVE PCM',channels:1,durationSec:1.25},
+  {file:'stereo-44100.mp3',format:'MP3',channels:2,durationSec:1.25},
+  {file:'surround-96000.flac',format:'FLAC 6 channels',channels:6,durationSec:1.25},
+  {file:'stereo-48000.ogg',format:'Ogg Vorbis',channels:2,durationSec:1.25},
+  {file:'mono-48000.opus',format:'Ogg Opus',channels:1,durationSec:1.25},
+  {file:'stereo-44100.m4a',format:'M4A AAC',channels:2,durationSec:1.25},
+  {file:'fallback-mono.aac',format:'ADTS AAC',channels:1,durationSec:1.300266},
+  {file:'preflight-review.webm',format:'WebM Opus',channels:1,durationSec:1.008}
+];
+report.fallback=[];
+for(const fixture of fallbackFixtures){
+  const name=`native browser fallback: ${fixture.format}`;
+  const result={...fixture,decodeCalls:0};
+  report.fallback.push(result);
+  let passed=false;
+  try{
+    const loader=new WaveformLoader({precomputed:false,createContext:()=>{
+      const context=new OfflineAudioContext(1,1,8000);
+      return {decodeAudioData:async bytes=>{
+        result.decodeCalls++;
+        const buffer=await context.decodeAudioData(bytes);
+        result.decodedChannels=buffer.numberOfChannels;
+        result.decodedRate=buffer.sampleRate;
+        result.decodedFrames=buffer.length;
+        result.pcmFinite=true;result.pcmPeak=0;
+        for(let channel=0;channel<buffer.numberOfChannels;channel++){
+          for(const sample of buffer.getChannelData(channel)){
+            if(!Number.isFinite(sample))result.pcmFinite=false;
+            result.pcmPeak=Math.max(result.pcmPeak,Math.abs(sample));
+          }
+        }
+        return buffer;
+      }};
+    }});
+    const data=await loader.load(`/fixtures/${fixture.file}`,{durationSec:fixture.durationSec});
+    result.origin=data.origin;result.actualDuration=data.durationSec;
+    result.analysisBytes=data.analysisBytes;result.encodedBytes=data.encodedBytes;
+    result.peak=Math.max(...data.peaks);result.peakCount=data.peaks.length;
+    passed=result.decodeCalls===1&&result.origin==='browser'
+      &&result.decodedChannels===fixture.channels&&result.decodedRate===8000
+      &&result.pcmFinite&&result.pcmPeak>0.0001
+      &&Math.abs(result.actualDuration-fixture.durationSec)<.1
+      &&result.analysisBytes===result.decodedFrames*fixture.channels*4
+      &&result.analysisBytes<=128*1024*1024&&result.encodedBytes>0
+      &&result.peakCount>=1024&&data.peaks.every(peak=>Number.isFinite(peak)&&peak>=0)
+      &&result.peak>0.0001;
+    if(!passed)report.errors.push(`${name}: invalid PCM or waveform result`);
+  }catch(error){result.error=error.message;report.errors.push(`${name}: ${error.message}`);}
+  report.checks.push({name,passed});
+}
+
+// Real six-channel headers must stop an oversized job before decodeAudioData.
+report.channelBudget={durationSec:1200,decodeCalls:0};
+try{
+  await new WaveformLoader({precomputed:false,createContext:()=>({decodeAudioData:()=>{
+    report.channelBudget.decodeCalls++;
+    throw Error('Oversized multichannel audio reached the browser decoder');
+  }})}).load('/fixtures/surround-96000.flac',{durationSec:report.channelBudget.durationSec});
+}catch(error){report.channelBudget.error=error.message;}
+const budgetPassed=report.channelBudget.decodeCalls===0&&/channel\/PCM budget/.test(report.channelBudget.error??'');
+report.checks.push({name:'real 6-channel audio exceeds the 20-minute PCM budget before decode',passed:budgetPassed});
+if(!budgetPassed)report.errors.push('Multichannel preflight did not reject the oversized job before decoding');
+
+report.passed=!report.errors.length&&report.checks.every(check=>check.passed);
+document.querySelector('#result').textContent=JSON.stringify(report,null,2);
+document.querySelector('#outcome').textContent=report.passed?`Пройдены все ${report.checks.length} проверок.`:'Проверка выявила ошибку.';
+document.documentElement.dataset.finished='true';
+</script>

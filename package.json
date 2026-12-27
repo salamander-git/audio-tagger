@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test tests/module.test.js tests/clip-timeline.test.js tests/clip-player.test.js tests/clip-clock.test.js tests/native-clip-playback.test.js tests/clip-ui.test.js tests/playback-source.test.js tests/ui-contracts.test.js tests/audio-waveform.test.js tests/audio-metadata.test.js tests/waveform-source.test.js tests/waveform-builder.test.js"
   },
   "devDependencies": {
     "jsdom": "26.1.0"

@@ -1,0 +1,191 @@
+{
+  "schemaVersion": 1,
+  "language": "en",
+  "purpose": "Experimental descriptions of musical mood and character for RPG use. Not a taxonomy of audible events.",
+  "status": "Authored starting points; not validated against an audio collection.",
+  "usageNotes": [
+    "Each prompt is a separate alternative query, not a comma-separated list of labels.",
+    "Location tags express a proposed musical interpretation of a setting, not recognition of the location itself.",
+    "Tags are independent and may overlap. A track can be Ambient, Dark and Tension at the same time.",
+    "For an embedding-based implementation, encode prompts separately using the matching model's text encoder. Combining scores is a design choice to validate.",
+    "Similarity scores are not calibrated probabilities. Thresholds require examples from the intended collection.",
+    "These prompts target music. Pure soundscapes and sound effects need their own prompt set.",
+    "The extensions are proposals only and do not change the module's default tags."
+  ],
+  "baseTags": [
+    { "tag": "Ambient", "prompts": [
+      "Atmospheric background music with sustained textures, subtle movement and little rhythmic emphasis.",
+      "Spacious, unobtrusive music with slowly evolving layers and a restrained melodic presence."
+    ] },
+    { "tag": "Exploration", "prompts": [
+      "Curious, gently adventurous music with a sense of discovery and steady forward movement.",
+      "Open, inviting music that evokes setting out into the unknown with interest and anticipation."
+    ] },
+    { "tag": "Tension", "prompts": [
+      "Tense, uneasy music with insistent pulses, unresolved harmonies and sustained pressure.",
+      "Restless, tightly wound music that maintains a persistent feeling of strain and unease."
+    ] },
+    { "tag": "Danger", "prompts": [
+      "Urgent, threatening music with forceful accents and a feeling of immediate peril.",
+      "Menacing, agitated music that conveys an approaching threat and the need to act."
+    ] },
+    { "tag": "Mystery", "prompts": [
+      "Enigmatic, intriguing music with ambiguous harmonies and a sense of hidden possibilities.",
+      "Subtle, puzzling music that evokes curiosity, secrets and unanswered questions."
+    ] },
+    { "tag": "Dark", "prompts": [
+      "Dark, brooding music with heavy textures, low tones and a bleak emotional atmosphere.",
+      "Shadowy, somber music with a weighty, ominous character and muted warmth."
+    ] },
+    { "tag": "Battle", "prompts": [
+      "Forceful, driving music with aggressive rhythms, strong accents and sustained combative energy.",
+      "Intense action music with pounding momentum and a fierce, confrontational character."
+    ] },
+    { "tag": "Chase", "prompts": [
+      "Fast, propulsive music with racing rhythms and a breathless sense of urgency.",
+      "Frantic, rapidly moving music with relentless momentum and the feeling of pursuit or escape."
+    ] },
+    { "tag": "Stealth", "prompts": [
+      "Quiet, cautious music with sparse rhythmic gestures and a sense of concealed movement.",
+      "Restrained, watchful music with delicate pulses and a furtive, carefully controlled character."
+    ] },
+    { "tag": "Investigation", "prompts": [
+      "Understated, inquisitive music with measured patterns and a thoughtful, analytical mood.",
+      "Focused, quietly intriguing music with repeating motifs that suggest piecing together a puzzle."
+    ] },
+    { "tag": "Ritual", "prompts": [
+      "Hypnotic, ceremonial music with repetitive patterns and a solemn, deliberate pulse.",
+      "Mesmerizing music with cyclic rhythms, sustained tones and a sense of formal ceremony."
+    ] },
+    { "tag": "Epic", "prompts": [
+      "Grand, sweeping music with massive dynamics, expansive textures and a monumental sense of scale.",
+      "Powerful cinematic music with towering climaxes and an overwhelming feeling of grandeur."
+    ] },
+    { "tag": "Forest", "prompts": [
+      "Gentle, organic music with flowing melodies and a fresh, intimate sense of natural wonder.",
+      "Earthy, delicate music with softly interwoven textures and a feeling of sheltered enchantment."
+    ] },
+    { "tag": "Dungeon", "prompts": [
+      "Oppressive, claustrophobic music with sparse low tones and a feeling of confinement and unease.",
+      "Dark, enclosed-sounding music with heavy drones and a slow, foreboding atmosphere."
+    ] },
+    { "tag": "City", "prompts": [
+      "Lively, bustling music with layered activity, a steady pace and an everyday social character.",
+      "Animated, conversational music with interweaving motifs and a sense of busy daily life."
+    ] },
+    { "tag": "Tavern", "prompts": [
+      "Warm, convivial music with playful melodies, a relaxed dance rhythm and a welcoming character.",
+      "Cozy, cheerful folk music with an informal, sociable atmosphere and an easygoing pulse."
+    ] },
+    { "tag": "Wilderness", "prompts": [
+      "Open, earthy music with an untamed character and a feeling of vast, uninhabited space.",
+      "Expansive, rugged music that evokes solitude, freedom and travel through unfamiliar lands."
+    ] },
+    { "tag": "Ruins", "prompts": [
+      "Sparse, haunting music with faded grandeur and a feeling of age, loss and forgotten history.",
+      "Reflective, desolate music with lingering tones and the melancholy of something once magnificent."
+    ] },
+    { "tag": "Mountains", "prompts": [
+      "Majestic, austere music with broad phrases and a feeling of height, distance and endurance.",
+      "Expansive, rugged music with a solemn sense of scale and exposed, windswept solitude."
+    ] },
+    { "tag": "Desert", "prompts": [
+      "Sparse, hypnotic music with dry textures, long melodic lines and a feeling of vast isolation.",
+      "Unhurried, spacious music with restrained repetition and a stark, sun-scorched character."
+    ] },
+    { "tag": "Ocean", "prompts": [
+      "Fluid, sweeping music with gently rising and falling phrases and a feeling of boundless space.",
+      "Expansive, flowing music with rolling momentum and a deep, immersive sense of distance."
+    ] },
+    { "tag": "Arcane", "prompts": [
+      "Shimmering, otherworldly music with intricate textures and a sense of mysterious magical power.",
+      "Enchanted, uncanny music with unusual harmonies, delicate detail and an air of hidden knowledge."
+    ] },
+    { "tag": "Divine", "prompts": [
+      "Luminous, reverent music with spacious harmonies and a feeling of sacred transcendence.",
+      "Serene, elevated music with a solemn, radiant character and a sense of spiritual awe."
+    ] },
+    { "tag": "Eldritch", "prompts": [
+      "Alien, deeply unsettling music with unstable textures, dissonance and a sense of incomprehensible vastness.",
+      "Uncanny, disorienting music with an inhuman character and a feeling of reality becoming unfamiliar."
+    ] },
+    { "tag": "Dream", "prompts": [
+      "Hazy, floating music with blurred textures, gentle repetition and a surreal, weightless mood.",
+      "Dreamlike music with soft edges, drifting melodies and an ambiguous sense of time and space."
+    ] },
+    { "tag": "Calm", "prompts": [
+      "Peaceful, soothing music with gentle dynamics, relaxed phrasing and a feeling of safety and rest.",
+      "Soft, tranquil music with an unhurried pace and a settled, comforting emotional tone."
+    ] },
+    { "tag": "Hopeful", "prompts": [
+      "Warm, uplifting music with gradually opening melodies and a feeling of renewal and possibility.",
+      "Gently optimistic music with emotional warmth and a sense that better things lie ahead."
+    ] },
+    { "tag": "Sad", "prompts": [
+      "Melancholic, sorrowful music with tender phrasing and a feeling of loss, longing or regret.",
+      "Subdued, plaintive music with a vulnerable emotional character and lingering sadness."
+    ] },
+    { "tag": "Suspense", "prompts": [
+      "Quiet, suspenseful music with sparse gestures, pauses and a feeling that something may happen at any moment.",
+      "Slowly building, anticipatory music that withholds resolution and keeps the listener waiting."
+    ] },
+    { "tag": "Heroic", "prompts": [
+      "Bold, resolute music with confident melodies and a noble sense of courage and determination.",
+      "Stirring, uplifting music with a brave, purposeful character and a feeling of overcoming adversity."
+    ] },
+    { "tag": "Horror", "prompts": [
+      "Frightening, disturbing music with harsh dissonance and a pervasive feeling of dread.",
+      "Terrifying music with sinister textures and an oppressive atmosphere of fear and vulnerability."
+    ] }
+  ],
+  "proposedExtensions": [
+    { "tag": "Anxiety", "nameRu": "Тревога", "prompts": [
+      "Anxious, fragile music with nervous repetition and a persistent feeling of worry and uncertainty.",
+      "Uneasy, unsettled music with hesitant phrases and an inward, vulnerable sense of apprehension."
+    ] },
+    { "tag": "Wonder", "nameRu": "Изумление", "prompts": [
+      "Luminous, wondrous music with unfolding melodies and a feeling of awe at something extraordinary.",
+      "Enchanting, expansive music filled with amazement, discovery and childlike fascination."
+    ] },
+    { "tag": "Cozy", "nameRu": "Уют", "prompts": [
+      "Warm, intimate music with soft textures and a comforting feeling of home and belonging.",
+      "Gentle, snug music with a familiar, affectionate character and a sense of being sheltered."
+    ] },
+    { "tag": "Joyful", "nameRu": "Радость", "prompts": [
+      "Bright, joyful music with buoyant melodies and a spontaneous feeling of happiness.",
+      "Cheerful, exuberant music with lively motion and an openly delighted emotional character."
+    ] },
+    { "tag": "Playful", "nameRu": "Игривое", "prompts": [
+      "Playful, mischievous music with quirky rhythms, light gestures and a humorous character.",
+      "Whimsical, nimble music with teasing melodies and a sense of harmless mischief."
+    ] },
+    { "tag": "Intrigue", "nameRu": "Интрига", "prompts": [
+      "Sly, poised music with restrained tension, elegant phrasing and a feeling of concealed intentions.",
+      "Subtle, calculating music with a polished surface and an undercurrent of suspicion and manipulation."
+    ] },
+    { "tag": "Triumphant", "nameRu": "Триумф", "prompts": [
+      "Triumphant, celebratory music with decisive resolutions and a feeling of hard-won victory.",
+      "Exultant music with confident flourishes and an unmistakable sense of success and achievement."
+    ] },
+    { "tag": "Tragic", "nameRu": "Трагедия", "prompts": [
+      "Devastating, tragic music with overwhelming sorrow and a sense of irreversible loss.",
+      "Grief-stricken music with dramatic emotional weight and a feeling of shattered hope."
+    ] },
+    { "tag": "Lonely", "nameRu": "Одиночество", "prompts": [
+      "Sparse, intimate music with isolated melodic lines and a feeling of loneliness and separation.",
+      "Quiet, solitary music with exposed textures and a sense of emotional distance and absence."
+    ] },
+    { "tag": "Solemn", "nameRu": "Торжественное", "prompts": [
+      "Solemn, dignified music with measured pacing and a serious, respectful emotional character.",
+      "Grave, stately music with deliberate phrases and a sense of weight, duty and remembrance."
+    ] },
+    { "tag": "Romantic", "nameRu": "Романтика", "prompts": [
+      "Tender, romantic music with expressive melodies and a feeling of affection and emotional intimacy.",
+      "Warm, yearning music with graceful phrasing and a sense of closeness between two people."
+    ] },
+    { "tag": "Aggressive", "nameRu": "Агрессия", "prompts": [
+      "Aggressive, abrasive music with pounding rhythms and a hostile, confrontational emotional character.",
+      "Fierce, angry music with forceful attacks, harsh textures and an explosive sense of rage."
+    ] }
+  ]
+}

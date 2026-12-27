@@ -14,7 +14,10 @@ export const SETTING_NOTIFICATIONS = "enableNotifications";
 export const SETTING_DEFAULT_TAG_ICONS = "defaultTagIcons";
 export const SETTING_SORT_MODE = "sortMode";
 export const SETTING_TAG_HIERARCHY = "tagHierarchy";
+export const SETTING_FOLDER_LAYOUT = "folderLayout";
+export const SETTING_COMPACT_FOLDERS = "compactFolders";
 export const SETTING_CLEAR_WIZARD_SEARCH = "clearWizardSearch";
+export const SETTING_SHOW_PALETTE_SEARCH = "showPaletteSearch";
 
 // Keybinding IDs
 export const KEYBIND_PLAY_FIRST = "playFirstMatchingSound";

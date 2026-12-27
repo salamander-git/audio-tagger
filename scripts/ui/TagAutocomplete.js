@@ -1,3 +1,4 @@
+import { tagBadge } from "./TagBadge.js";
 import { TagManager } from "../core/TagManager.js";
 import { TagAssignmentManager } from "../features/TagAssignmentManager.js";
 import { MODULE_ID, SETTING_CLEAR_WIZARD_SEARCH } from "../core/constants.js";
@@ -49,11 +50,18 @@ export class TagAutocomplete {
         searchInput.type = "text";
         searchInput.className = "at-ac-search";
         searchInput.placeholder = game.i18n.localize("AUDIO_TAGGER.SearchTags");
+        searchInput.setAttribute("aria-label", searchInput.placeholder);
         dropdown.appendChild(searchInput);
 
         // Options container
         const optionsContainer = this.ownerDocument.createElement("div");
         optionsContainer.className = "at-ac-options";
+        optionsContainer.id = `at-options-${foundry.utils.randomID()}`;
+        optionsContainer.setAttribute("role", "listbox");
+        optionsContainer.setAttribute("aria-multiselectable", "true");
+        searchInput.setAttribute("role", "combobox");
+        searchInput.setAttribute("aria-controls", optionsContainer.id);
+        searchInput.setAttribute("aria-expanded", "true");
         dropdown.appendChild(optionsContainer);
 
         this.ownerDocument.body.appendChild(dropdown);
@@ -70,6 +78,8 @@ export class TagAutocomplete {
      */
     _renderOptions() {
         this.optionsContainer.innerHTML = "";
+        this._keyboardIndex = -1;
+        this.searchInput?.removeAttribute("aria-activedescendant");
         const tags = TagManager.getSortedTags();
         const query = this.searchQuery.toLowerCase().trim();
 
@@ -92,9 +102,12 @@ export class TagAutocomplete {
             const option = this.ownerDocument.createElement("div");
             option.className = "at-ac-option";
             option.dataset.uuid = tag.uuid;
+            option.id = `${this.optionsContainer.id}-${fragment.childNodes.length}`;
+            option.setAttribute("role", "option");
 
             const isSelected = this.selectedUuids.has(tag.uuid);
             if (isSelected) option.classList.add("selected");
+            option.setAttribute("aria-selected", String(isSelected));
 
             const check = this.ownerDocument.createElement("i");
             check.className = isSelected ? "fas fa-check-circle at-ac-check" : "far fa-circle at-ac-check";
@@ -120,6 +133,25 @@ export class TagAutocomplete {
      * @private
      */
     _attachListeners() {
+        this.searchInput.addEventListener("keydown", event => {
+            if (!["ArrowDown", "ArrowUp", "Enter", "Escape"].includes(event.key)) return;
+            event.preventDefault(); event.stopPropagation();
+            if (event.key === "Escape") { this._closeDropdown(); this.button.focus(); return; }
+            if (this._searchTimeout) { clearTimeout(this._searchTimeout); this._searchTimeout = null; this._renderOptions(); }
+            const options = [...this.optionsContainer.querySelectorAll(".at-ac-option")];
+            if (!options.length) return;
+            if (event.key === "Enter") {
+                const option = options[Math.max(0, this._keyboardIndex)];
+                this._toggleTag(option.dataset.uuid, { fromOption: true });
+                return;
+            }
+            this._keyboardIndex = this._keyboardIndex < 0 ? (event.key === "ArrowDown" ? 0 : options.length - 1)
+                : (this._keyboardIndex + (event.key === "ArrowDown" ? 1 : -1) + options.length) % options.length;
+            options.forEach((option, index) => option.classList.toggle("keyboard-active", index === this._keyboardIndex));
+            const active = options[this._keyboardIndex];
+            this.searchInput.setAttribute("aria-activedescendant", active.id);
+            active.scrollIntoView?.({ block: "nearest" });
+        });
         // Handle option selection - do NOT close dropdown
         this.optionsContainer.addEventListener("click", (e) => {
             const option = e.target.closest(".at-ac-option");
@@ -163,25 +195,29 @@ export class TagAutocomplete {
         if (!restore) this.searchQuery = "";
         this.searchInput.value = this.searchQuery;
         this._renderOptions();
+        this.dropdown.style.display = "block";
+        this.isOpen = true;
+        this._positionDropdown();
+        this._registerOutsideClick();
+        if (focus) this.searchInput.focus();
+    }
 
-        // Position dropdown using fixed positioning
+    _positionDropdown() {
+        // Fixed popups must follow their anchor when the native directory scrolls.
         const rect = this.button.getBoundingClientRect();
-        const viewportHeight = this.ownerDocument.defaultView.innerHeight;
-        const dropdownHeight = Math.min(350, 200); // Estimate initial height
+        const viewport = this.ownerDocument.defaultView;
+        const bounds = this.dropdown.getBoundingClientRect();
+        const dropdownHeight = bounds.height || 200;
+        const dropdownWidth = bounds.width || 250;
 
         // Position below button, but flip to above if not enough space
         let top = rect.bottom + 4;
-        if (top + dropdownHeight > viewportHeight - 10) {
+        if (top + dropdownHeight > viewport.innerHeight - 10) {
             top = Math.max(10, rect.top - dropdownHeight - 4);
         }
 
         this.dropdown.style.top = `${top}px`;
-        this.dropdown.style.left = `${Math.max(10, rect.left - 100)}px`;
-        this.dropdown.style.display = "block";
-        this.isOpen = true;
-
-        this._registerOutsideClick();
-        if (focus) this.searchInput.focus();
+        this.dropdown.style.left = `${Math.max(10, Math.min(rect.left - 100, viewport.innerWidth - dropdownWidth - 10))}px`;
     }
 
     /**
@@ -197,6 +233,8 @@ export class TagAutocomplete {
             registry.instances.delete(this);
             if (!registry.instances.size) {
                 this.ownerDocument.removeEventListener("click", registry.handler);
+                this.ownerDocument.removeEventListener("scroll", registry.viewportHandler, true);
+                this.ownerDocument.defaultView.removeEventListener("resize", registry.viewportHandler);
                 TagAutocomplete._outsideRegistries.delete(this.ownerDocument);
             }
         }
@@ -268,8 +306,17 @@ export class TagAutocomplete {
                     if (!ac.dropdown.contains(event.target) && !ac.button.contains(event.target)) ac._closeDropdown();
                 }
             };
+            registry.viewportHandler = event => {
+                for (const ac of [...registry.instances]) {
+                    if (event.type === "scroll" && ac.dropdown.contains(event.target)) continue;
+                    if (!ac.button.isConnected) ac._closeDropdown();
+                    else ac._positionDropdown();
+                }
+            };
             TagAutocomplete._outsideRegistries.set(this.ownerDocument, registry);
             this.ownerDocument.addEventListener("click", registry.handler);
+            this.ownerDocument.addEventListener("scroll", registry.viewportHandler, { capture: true, passive: true });
+            this.ownerDocument.defaultView.addEventListener("resize", registry.viewportHandler);
         }
         registry.instances.add(this);
     }
@@ -298,24 +345,8 @@ export class TagAutocomplete {
         const tag = TagManager.getTag(tagUuid);
         if (!tag) return null;
 
-        const span = this.ownerDocument.createElement("span");
-        span.className = "audio-tagger-assigned-tag at-pending-tag";
-        span.style.backgroundColor = tag.backgroundColor;
-        span.style.color = tag.textColor;
-        span.title = tag.name;
-        span.dataset.tagUuid = tagUuid;
-
-        // Add icon if present
-        if (tag.icon) {
-            const iconSpan = this.ownerDocument.createElement("span");
-            iconSpan.className = "at-tag-icon";
-            iconSpan.textContent = tag.icon;
-            span.appendChild(iconSpan);
-        }
-
-        const nameSpan = this.ownerDocument.createElement("span");
-        nameSpan.textContent = tag.name;
-        span.appendChild(nameSpan);
+        const span = tagBadge(this.ownerDocument, tag, tagUuid);
+        span.classList.add("at-pending-tag");
 
         // Remove button - calls _toggleTag to update selectedUuids
         if (game.user.isGM) {
@@ -332,15 +363,6 @@ export class TagAutocomplete {
         }
 
         return span;
-    }
-
-    /**
-     * Saves the current tag selections to the document flags.
-     * @returns {Promise<void>}
-     */
-    async save() {
-        const baseline = this.draft.baseline || new Set(TagAssignmentManager.getAssignedTags(this.document).map(a => a.uuid));
-        return TagAssignmentManager.applySelection(this.document, this.selectedUuids, baseline);
     }
 
     /**

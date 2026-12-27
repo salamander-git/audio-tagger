@@ -1,253 +1,17 @@
-import {
-    MODULE_ID,
-    SETTING_TAGS,
-    SETTING_PRESETS,
-    SETTING_COLLAPSED,
-    SETTING_LIMIT_HEADER,
-    SETTING_NOTIFICATIONS,
-    SETTING_DEFAULT_TAG_ICONS,
-    SETTING_SORT_MODE,
-    SETTING_TAG_HIERARCHY,
-    SETTING_CLEAR_WIZARD_SEARCH,
-    DEFAULT_BG_COLOR,
-    DEFAULT_TEXT_COLOR,
-    normalizeHexColor,
-    log
-} from "./constants.js";
-import { childrenOf, normalizeHierarchy, sameHierarchy } from "./TagLayout.js";
+import { MODULE_ID, SETTING_PRESETS, SETTING_COLLAPSED, SETTING_LIMIT_HEADER, SETTING_NOTIFICATIONS, SETTING_DEFAULT_TAG_ICONS, SETTING_SORT_MODE, SETTING_COMPACT_FOLDERS, DEFAULT_BG_COLOR, normalizeHexColor, log } from "./constants.js";
+import { normalizeTagData, validTagId } from "./TagData.js";
+import { releasePlacementChildren } from "./PaletteLayout.js";
+import { TagHierarchy } from "./TagHierarchy.js";
+import { registerTagSettings } from "./TagSettings.js";
+import { DEFAULT_PRESETS, DEFAULT_TAGS, needsMigration, migrateTags } from "./TagDefaults.js";
 
-/**
- * TagManager - Central management class for tag operations
- * Handles CRUD operations, storage, and events for the Tag Palette module
- */
-export class TagManager {
-
-    static _cache = null;
-    static _sortCache = new Map();
-    static _brightness = new Map();
-    static revision = 0;
-    static _writes = Promise.resolve();
-    static _renderPending = false;
-    static _batchDepth = 0;
-
-    static requestRender() {
-        if (this._renderPending) return;
-        this._renderPending = true;
-        queueMicrotask(() => {
-            if (this._batchDepth) return;
-            this._renderPending = false;
-            Hooks.callAll("audioTaggerRefresh");
-        });
-    }
-
-    static _enqueue(operation) {
-        const result = this._writes.catch(() => {}).then(async () => {
-            this._batchDepth++;
-            try {
-                return await operation();
-            } finally {
-                this._batchDepth--;
-                if (!this._batchDepth && this._renderPending) {
-                    this._renderPending = false;
-                    this.requestRender();
-                }
-            }
-        });
-        this._writes = result;
-        return result;
-    }
-
-    static async _writeTags(tags) {
-        // Never persist derived cache data from older module versions.
-        for (const tag of Object.values(tags)) delete tag._brightness;
-        await game.settings.set(MODULE_ID, SETTING_TAGS, tags);
-        this._invalidateCache();
-        this.requestRender();
-    }
-
-    static DEFAULT_PRESETS = [
-        "#ff595e", "#ffca3a", "#8ac926", "#1982c4",
-        "#6a4c93", "#ff924c", "#e76f51", "#2a9d8f",
-        "#264653", "#f4a261", "#e9c46a", "#a8dadc"
-    ];
-
-    static DEFAULT_TAGS = [
-        { name: "Ambient", icon: "🎵", backgroundColor: "#E1E7EF", textColor: "#1A1F26" },
-        { name: "Exploration", icon: "🏃", backgroundColor: "#D9E8C8", textColor: "#2B3D1F" },
-        { name: "Tension", icon: "😤", backgroundColor: "#F6D9C5", textColor: "#3A1C14" },
-        { name: "Danger", icon: "⚠️", backgroundColor: "#B83E3E", textColor: "#FFFFFF" },
-        { name: "Mystery", icon: "🤔", backgroundColor: "#5C5A7A", textColor: "#F4F1FA" },
-        { name: "Dark", icon: "🌙", backgroundColor: "#1B1B1B", textColor: "#E5E5E5" },
-        { name: "Battle", icon: "⚔️", backgroundColor: "#8B1A1A", textColor: "#FFFFFF" },
-        { name: "Chase", icon: "💨", backgroundColor: "#F0B429", textColor: "#2C1A00" },
-        { name: "Stealth", icon: "👤", backgroundColor: "#2E3A3F", textColor: "#D7E5EA" },
-        { name: "Investigation", icon: "🔍", backgroundColor: "#C9D3E7", textColor: "#1C2633" },
-        { name: "Ritual", icon: "🔮", backgroundColor: "#6A2E6A", textColor: "#F9EAFE" },
-        { name: "Epic", icon: "🏆", backgroundColor: "#F7E7A1", textColor: "#3C3300" },
-        { name: "Forest", icon: "🌲", backgroundColor: "#3E6B47", textColor: "#E6F5E9" },
-        { name: "Dungeon", icon: "🗿", backgroundColor: "#2A2A33", textColor: "#CFCFE1" },
-        { name: "City", icon: "🏠", backgroundColor: "#D6CEC2", textColor: "#2C2622" },
-        { name: "Tavern", icon: "🍺", backgroundColor: "#A57A52", textColor: "#F3EDE6" },
-        { name: "Wilderness", icon: "🌳", backgroundColor: "#6E8F4C", textColor: "#F0F7E8" },
-        { name: "Ruins", icon: "🏚️", backgroundColor: "#7A7169", textColor: "#F3F1EE" },
-        { name: "Mountains", icon: "⛰️", backgroundColor: "#8DA3B8", textColor: "#1F2A33" },
-        { name: "Desert", icon: "🏜️", backgroundColor: "#E4C289", textColor: "#3C2D14" },
-        { name: "Ocean", icon: "🌊", backgroundColor: "#2C587C", textColor: "#D4EAF8" },
-        { name: "Arcane", icon: "✨", backgroundColor: "#5F4DA8", textColor: "#EFEAFE" },
-        { name: "Divine", icon: "☀️", backgroundColor: "#FFF2D9", textColor: "#3C3010" },
-        { name: "Eldritch", icon: "👁️", backgroundColor: "#1A2632", textColor: "#BFD6E8" },
-        { name: "Dream", icon: "💭", backgroundColor: "#B9A9E6", textColor: "#2A1F47" },
-        { name: "Calm", icon: "😌", backgroundColor: "#DFF4F2", textColor: "#153C39" },
-        { name: "Hopeful", icon: "🌈", backgroundColor: "#F5F0C6", textColor: "#3A3A10" },
-        { name: "Sad", icon: "😢", backgroundColor: "#93A2B8", textColor: "#1F272F" },
-        { name: "Suspense", icon: "😱", backgroundColor: "#EFE3B8", textColor: "#332B0F" },
-        { name: "Heroic", icon: "🦸", backgroundColor: "#FFD66B", textColor: "#3C2E00" },
-        { name: "Horror", icon: "💀", backgroundColor: "#1A0D0D", textColor: "#FBEAEA" }
-    ];
-
-    /* -------------------------------------------- */
-    /*  Settings Registration                       */
-    /* -------------------------------------------- */
-
+/** Public facade for tag edits, settings and initialization. */
+export class TagManager extends TagHierarchy {
+    static DEFAULT_TAGS = DEFAULT_TAGS;
+    static DEFAULT_PRESETS = DEFAULT_PRESETS;
     static _settingsRegistered = false;
+    static registerSettings() { registerTagSettings(this); }
 
-    static registerSettings() {
-        if (this._settingsRegistered) return;
-
-        log("Audio Tagger | Registering settings...");
-
-        // Hidden storage settings
-        game.settings.register(MODULE_ID, SETTING_TAGS, {
-            scope: "world",
-            config: false,
-            type: Object,
-            default: {},
-            onChange: () => {
-                this._invalidateCache();
-                // Trigger re-render to update tag display
-                this.requestRender();
-            }
-        });
-
-        game.settings.register(MODULE_ID, SETTING_PRESETS, {
-            scope: "world",
-            config: false,
-            type: Array,
-            default: this.DEFAULT_PRESETS,
-            onChange: () => {
-                this._invalidateCache();
-            }
-        });
-
-        game.settings.register(MODULE_ID, SETTING_COLLAPSED, {
-            scope: "client",
-            config: false,
-            type: Boolean,
-            default: true
-        });
-
-        // Sort mode persistence (per client)
-        game.settings.register(MODULE_ID, SETTING_SORT_MODE, {
-            scope: "client",
-            config: false,
-            type: String,
-            default: "order"
-        });
-
-        // Tag hierarchy storage (folder structure)
-        game.settings.register(MODULE_ID, SETTING_TAG_HIERARCHY, {
-            scope: "world",
-            config: false,
-            type: Object,
-            default: {},
-            onChange: () => {
-                this._invalidateCache();
-                this.requestRender();
-            }
-        });
-
-        // Limit playlist header height setting
-        game.settings.register(MODULE_ID, SETTING_LIMIT_HEADER, {
-            name: game.i18n.localize("AUDIO_TAGGER.Settings.LimitHeaderHeight"),
-            hint: game.i18n.localize("AUDIO_TAGGER.Settings.LimitHeaderHeightHint"),
-            scope: "client",
-            config: true,
-            type: Boolean,
-            default: false,
-            onChange: (value) => {
-                document.body.classList.toggle("audio-tagger-limit-header-height", value);
-            }
-        });
-
-        // Optional Wizard behavior, kept separate from notification settings.
-        game.settings.register(MODULE_ID, SETTING_CLEAR_WIZARD_SEARCH, {
-            name: "AUDIO_TAGGER.Settings.ClearWizardSearch",
-            hint: "AUDIO_TAGGER.Settings.ClearWizardSearchHint",
-            scope: "client",
-            config: true,
-            type: Boolean,
-            default: false
-        });
-
-        // Enable/disable notifications setting
-        game.settings.register(MODULE_ID, SETTING_NOTIFICATIONS, {
-            name: game.i18n.localize("AUDIO_TAGGER.Settings.EnableNotifications"),
-            hint: game.i18n.localize("AUDIO_TAGGER.Settings.EnableNotificationsHint"),
-            scope: "client",
-            config: true,
-            type: Boolean,
-            default: true
-        });
-
-        // Toggle default tag icons setting
-        game.settings.register(MODULE_ID, SETTING_DEFAULT_TAG_ICONS, {
-            name: game.i18n.localize("AUDIO_TAGGER.Settings.DefaultTagIcons"),
-            hint: game.i18n.localize("AUDIO_TAGGER.Settings.DefaultTagIconsHint"),
-            scope: "world",
-            config: true,
-            type: Boolean,
-            default: true,
-            onChange: (showIcons) => {
-                if (game.user.isGM) {
-                    this._enqueue(() => this._updateDefaultTagsIcons(showIcons)).catch(console.error);
-                }
-            }
-        });
-
-        // Reset settings - visible in Module Settings
-        game.settings.registerMenu(MODULE_ID, "resetTags", {
-            name: game.i18n.localize("AUDIO_TAGGER.Settings.ResetTags"),
-            label: game.i18n.localize("AUDIO_TAGGER.Settings.ResetTagsBtn"),
-            hint: game.i18n.localize("AUDIO_TAGGER.Settings.ResetTagsHint"),
-            icon: "fas fa-undo",
-            type: class extends foundry.applications.api.ApplicationV2 {
-                static DEFAULT_OPTIONS = { window: { title: "" } };
-                async _renderHTML() { return ""; }
-                async render() { await TagManager._showResetTagsDialog(); }
-            },
-            restricted: true
-        });
-
-        game.settings.registerMenu(MODULE_ID, "resetPresets", {
-            name: game.i18n.localize("AUDIO_TAGGER.Settings.ResetPresets"),
-            label: game.i18n.localize("AUDIO_TAGGER.Settings.ResetPresetsBtn"),
-            hint: game.i18n.localize("AUDIO_TAGGER.Settings.ResetPresetsHint"),
-            icon: "fas fa-palette",
-            type: class extends foundry.applications.api.ApplicationV2 {
-                static DEFAULT_OPTIONS = { window: { title: "" } };
-                async _renderHTML() { return ""; }
-                async render() { await TagManager._showResetPresetsDialog(); }
-            },
-            restricted: true
-        });
-
-        this._settingsRegistered = true;
-        log("Audio Tagger | Settings registered successfully");
-    }
-
-    /**
-     * Apply initial settings that need DOM manipulation.
-     */
     static applyInitialSettings() {
         // Apply playlist header height limit if enabled
         const limitHeader = game.settings.get(MODULE_ID, SETTING_LIMIT_HEADER);
@@ -340,34 +104,6 @@ export class TagManager {
         }
     }
 
-    /* -------------------------------------------- */
-    /*  Tag CRUD Operations                         */
-    /* -------------------------------------------- */
-
-    static getTags() {
-        if (!this._cache) {
-            try {
-                this._cache = foundry.utils.deepClone(game.settings.get(MODULE_ID, SETTING_TAGS) || {});
-                for (const tag of Object.values(this._cache)) delete tag._brightness;
-            } catch (e) {
-                return {};
-            }
-        }
-        return this._cache;
-    }
-
-    static _invalidateCache() {
-        this._cache = null;
-        this._sortCache.clear();
-        this._brightness.clear();
-        this.revision++;
-    }
-
-    static getTag(uuid) {
-        return this.getTags()[uuid] || null;
-    }
-
-
     static _getBrightness(hex) {
         hex = normalizeHexColor(hex, DEFAULT_BG_COLOR);
         if (this._brightness.has(hex)) return this._brightness.get(hex);
@@ -412,32 +148,59 @@ export class TagManager {
         return result;
     }
 
+    static saveTag(data, uuid = null, membership = null) {
+        return this._enqueue(async tx => {
+            const result = uuid ? await tx._updateTag(uuid, data) : await tx._createTag(data);
+            if (!data.isFolder && membership) await tx._setTagFolders(result.uuid, membership.parents, membership.root);
+            return result;
+        });
+    }
+
+
+    /** Edit shared tag attributes and this placement's folder state in one commit. */
+    static savePaletteTag(data, uuid = null, placementId = null, membership = null) {
+        return this._enqueue(async tx => {
+            const nodes = tx.getPalettePlacements();
+            const existing = placementId ? nodes[placementId] : uuid ? nodes[uuid] || Object.values(nodes).find(node => node.tagUuid === uuid) : null;
+            if (placementId && (!existing || existing.tagUuid !== uuid)) throw new Error("Placement no longer exists");
+            const shared = { ...data };
+            // isFolder in the tag record is only a legacy/default value.
+            if (uuid) delete shared.isFolder;
+            const result = uuid ? await tx._updateTag(uuid, shared) : await tx._createTag(shared);
+            const node = existing || { id: result.uuid, tagUuid: result.uuid, parentId: "", order: Object.keys(nodes).length };
+            nodes[node.id] = node;
+            if (node.isFolder && !data.isFolder) releasePlacementChildren(nodes, node.id);
+            node.isFolder = !!data.isFolder;
+            if (membership && !placementId) tx._applyPlacementMembership(nodes, result.uuid, membership.parents, membership.root);
+            await tx._setWorldValue("palettePlacements", nodes);
+            return result;
+        });
+    }
+
+
     static createTag(tagData) {
-        return this._enqueue(() => this._createTag(tagData));
+        return this._enqueue(tx => tx._createTag(tagData));
     }
 
     static updateTag(uuid, updates) {
-        return this._enqueue(() => this._updateTag(uuid, updates));
+        return this._enqueue(tx => tx._updateTag(uuid, updates));
     }
 
     static deleteTag(uuid) {
-        return this._enqueue(() => this._deleteTag(uuid));
+        return this._enqueue(tx => tx._deleteTag(uuid));
     }
 
     static async _createTag(tagData) {
         const tags = foundry.utils.deepClone(this.getTags());
         const uuid = tagData.uuid || `Tag.${foundry.utils.randomID()}`;
+        if (!validTagId(uuid) || this.isTagDeleted(uuid)) throw new TypeError("Invalid or deleted tag UUID");
         // Concurrent recovery of the same imported tag must not overwrite edits.
         if (tags[uuid]) return tags[uuid];
         const now = Date.now();
 
         const newTag = {
             uuid,
-            name: tagData.name,
-            icon: tagData.icon || "",
-            isFolder: Boolean(tagData.isFolder),
-            backgroundColor: tagData.backgroundColor || "#6c757d",
-            textColor: tagData.textColor || "#ffffff",
+            ...normalizeTagData(tagData),
             order: Object.keys(tags).length,
             createdAt: now,
             updatedAt: now
@@ -445,45 +208,71 @@ export class TagManager {
 
         tags[uuid] = newTag;
         await this._writeTags(tags);
-        Hooks.callAll("audioTaggerTagCreated", newTag);
+        this._emit("audioTaggerTagCreated", newTag);
         log(`Audio Tagger | Created tag: ${newTag.name}`);
         return newTag;
     }
 
     static async _updateTag(uuid, updates) {
+        if (!validTagId(uuid)) throw new TypeError("Invalid tag UUID");
         const tags = foundry.utils.deepClone(this.getTags());
         const tag = tags[uuid];
         if (!tag) throw new Error(`Tag with UUID ${uuid} not found`);
 
-        if (tag.isFolder && updates.isFolder === false) await this._releaseChildren(uuid, tags);
-        const updatedTag = { ...tag, ...updates, uuid, updatedAt: Date.now() };
+        if (this._getWorldValue("palettePlacements") && typeof updates.isFolder === "boolean") {
+            const nodes = this.getPalettePlacements();
+            const node = nodes[uuid] || Object.values(nodes).find(node => node.tagUuid === uuid);
+            if (node?.isFolder && !updates.isFolder) releasePlacementChildren(nodes, node.id);
+            if (node) node.isFolder = updates.isFolder;
+            await this._setWorldValue("palettePlacements", nodes);
+        } else if (tag.isFolder && updates.isFolder === false) await this._releaseChildren(uuid, tags);
+        if (!this._getWorldValue("palettePlacements") && !tag.isFolder && updates.isFolder === true) {
+            const layout = this.getFolderLayout();
+            delete layout.links[uuid];
+            await this._setFolderLayout(layout);
+        }
+        const updatedTag = { ...tag, ...normalizeTagData({ ...tag, ...updates }), uuid, updatedAt: Date.now() };
         tags[uuid] = updatedTag;
         await this._writeTags(tags);
-        Hooks.callAll("audioTaggerTagUpdated", updatedTag);
+        this._emit("audioTaggerTagUpdated", updatedTag);
         log(`Audio Tagger | Updated tag: ${updatedTag.name}`);
         return updatedTag;
     }
 
     static async _deleteTag(uuid) {
+        if (!validTagId(uuid)) throw new TypeError("Invalid tag UUID");
         const tags = foundry.utils.deepClone(this.getTags());
         if (!tags[uuid]) return false;
 
         const deletedTag = tags[uuid];
-        await this._releaseChildren(uuid, tags, true);
+        if (this._getWorldValue("palettePlacements")) {
+            const nodes = this.getPalettePlacements();
+            for (const node of Object.values(nodes).filter(node => node.tagUuid === uuid)) {
+                releasePlacementChildren(nodes, node.id);
+                delete nodes[node.id];
+            }
+            await this._setWorldValue("palettePlacements", nodes);
+        }
+        if (!this._getWorldValue("palettePlacements")) await this._releaseChildren(uuid, tags, true);
         delete tags[uuid];
 
+        // Keep a durable tombstone so stale document snapshots cannot resurrect it.
+        await this._setWorldValue("deletedTags", { ...(this._draft.deletedTags || {}), [uuid]: true });
         await this._writeTags(tags);
-        Hooks.callAll("audioTaggerTagDeleted", deletedTag);
+        this._emit("audioTaggerTagDeleted", deletedTag);
         log(`Audio Tagger | Deleted tag: ${deletedTag.name}`);
         return true;
     }
+
 
     /**
      * Reorder tags based on new order from drag-and-drop.
      * @param {string[]} uuids - Array of tag UUIDs in new order
      * @returns {Promise<void>}
      */
-    static async reorderTags(uuids) {
+    static reorderTags(uuids) { return this._enqueue(tx => tx._reorderTags(uuids)); }
+
+    static async _reorderTags(uuids) {
         const tags = foundry.utils.deepClone(this.getTags());
         let changed = false;
         uuids.forEach((uuid, index) => {
@@ -505,11 +294,13 @@ export class TagManager {
     static getColorPresets() {
         const presets = game.settings.get(MODULE_ID, SETTING_PRESETS);
         // Ensure we always return an array (handle migration from Object to Array)
-        if (Array.isArray(presets)) return presets;
+        if (Array.isArray(presets)) return presets.map(color => normalizeHexColor(color));
         return this.DEFAULT_PRESETS;
     }
 
     static async saveColorPresets(presets) {
+        if (!Array.isArray(presets)) throw new TypeError("Invalid color presets");
+        presets = presets.map(color => normalizeHexColor(color));
         await game.settings.set(MODULE_ID, SETTING_PRESETS, presets);
         log(`Audio Tagger | Saved ${presets.length} color presets`);
     }
@@ -535,14 +326,24 @@ export class TagManager {
     /*  Reset & Initialization                       */
     /* -------------------------------------------- */
 
-    static async resetToDefaults() {
-        await this._enqueue(() => this._createDefaults());
 
-        const msg = `Audio Tagger: Reset to ${this.DEFAULT_TAGS.length} default tags`;
-        log(msg);
-        if (this.areNotificationsEnabled()) {
-            ui.notifications.info(msg);
+    static async resetToDefaults() {
+        const removed = await this._enqueue(async tx => {
+            const ids = Object.keys(tx.getTags());
+            const deleted = { ...tx._draft.deletedTags };
+            for (const id of ids) deleted[id] = true;
+            await tx._setWorldValue("deletedTags", deleted);
+            await tx._createDefaults();
+            return ids;
+        });
+        // The durable tombstones make interrupted cleanup retryable on next startup.
+        try { await this.cleanupAssignments?.(new Set(removed)); }
+        catch (error) {
+            console.error("Audio Tagger | Reset cleanup incomplete", error);
+            ui.notifications.error(game.i18n.localize("AUDIO_TAGGER.CleanupPending"));
+            return;
         }
+        if (this.areNotificationsEnabled()) ui.notifications.info(game.i18n.localize("AUDIO_TAGGER.Settings.TagsReset"));
     }
 
     static async initializeDefaultTags() {
@@ -553,16 +354,16 @@ export class TagManager {
 
         try {
             let tags = this.getTags();
-            if (this._needsMigration(tags)) {
+            if (needsMigration(tags)) {
                 log("Audio Tagger | Migrating tags...");
-                await this._migrate(tags);
+                await this._enqueue(tx => tx._writeTags(migrateTags(tx.getTags())));
                 return;
             }
 
             if (Object.keys(tags).length > 0) return;
 
-            await this._enqueue(async () => {
-                if (!Object.keys(this.getTags()).length) await this._createDefaults();
+            await this._enqueue(async tx => {
+                if (!Object.keys(tx.getTags()).length) await tx._createDefaults();
             });
             log(`Audio Tagger | Created ${this.DEFAULT_TAGS.length} default tags`);
         } catch (error) {
@@ -573,6 +374,7 @@ export class TagManager {
     }
 
     static async _createDefaults() {
+        await this._setWorldValue("palettePlacements", null);
         const showIcons = game.settings.get(MODULE_ID, SETTING_DEFAULT_TAG_ICONS);
         const now = Date.now();
         const tags = {};
@@ -582,16 +384,11 @@ export class TagManager {
                 isFolder: false, order, createdAt: now, updatedAt: now };
         }
         await this._writeTags(tags);
-        await this.setTagHierarchy({});
-        for (const tag of Object.values(tags)) Hooks.callAll("audioTaggerTagCreated", tag);
+        await this._setTagHierarchy({});
+        await this._setFolderLayout({ links: {}, order: {} });
+        for (const tag of Object.values(tags)) this._emit("audioTaggerTagCreated", tag);
     }
 
-    static _needsMigration(tags) {
-        if (Array.isArray(tags)) return true;
-        return Object.values(tags).some(tag =>
-            tag.text !== undefined || tag.bg !== undefined || tag.color !== undefined
-        );
-    }
 
     /**
      * Check if notifications are enabled.
@@ -606,28 +403,6 @@ export class TagManager {
         }
     }
 
-    static async _migrate(tags) {
-        const newTags = {};
-        const source = Array.isArray(tags) ? tags : Object.values(tags);
-
-        source.forEach((tag, index) => {
-            const uuid = tag.uuid || `Tag.${foundry.utils.randomID()}`;
-            newTags[uuid] = {
-                uuid,
-                name: tag.name || tag.text || "Unnamed",
-                icon: tag.icon || "",
-                isFolder: Boolean(tag.isFolder),
-                backgroundColor: tag.backgroundColor || tag.bg || "#6c757d",
-                textColor: tag.textColor || tag.color || "#ffffff",
-                order: tag.order ?? index,
-                createdAt: tag.createdAt || Date.now(),
-                updatedAt: Date.now()
-            };
-        });
-
-        await this._writeTags(newTags);
-        log(`Audio Tagger | Migrated ${Object.keys(newTags).length} tags`);
-    }
 
     /* -------------------------------------------- */
     /*  Sort Mode Operations                        */
@@ -653,111 +428,20 @@ export class TagManager {
         await game.settings.set(MODULE_ID, SETTING_SORT_MODE, mode);
     }
 
-    /* -------------------------------------------- */
-    /*  Tag Hierarchy Operations                    */
-    /* -------------------------------------------- */
-
-    /**
-     * Get the tag hierarchy (folder structure).
-     * @returns {Object} Map of childUuid -> parentUuid
-     */
-    static getTagHierarchy() {
-        try {
-            return normalizeHierarchy(game.settings.get(MODULE_ID, SETTING_TAG_HIERARCHY), this.getTags());
-        } catch (e) {
-            return {};
-        }
+    static getCompactFolders() {
+        return game.settings.get(MODULE_ID, SETTING_COMPACT_FOLDERS) || [];
     }
 
-    /**
-     * Set the tag hierarchy.
-     * @param {Object} hierarchy - Map of childUuid -> parentUuid
-     */
-    static async setTagHierarchy(hierarchy) {
-        hierarchy = normalizeHierarchy(hierarchy, this.getTags());
-        const current = game.settings.get(MODULE_ID, SETTING_TAG_HIERARCHY) || {};
-        if (sameHierarchy(current, hierarchy)) return;
-        await game.settings.set(MODULE_ID, SETTING_TAG_HIERARCHY, hierarchy);
-        this.requestRender();
-        log("Audio Tagger | Tag hierarchy updated");
-    }
-
-    /**
-     * Set a tag's parent folder.
-     * @param {string} childUuid - UUID of the child tag
-     * @param {string|null} parentUuid - UUID of the parent folder tag (null to unparent)
-     */
-    static async setTagParent(childUuid, parentUuid) {
-        const hierarchy = foundry.utils.deepClone(this.getTagHierarchy());
-
-        if (parentUuid) {
-            hierarchy[childUuid] = parentUuid;
-        } else {
-            delete hierarchy[childUuid];
-        }
-
-        await this.setTagHierarchy(hierarchy);
-    }
-
-    /**
-     * Get all children of a folder tag.
-     * @param {string} parentUuid - UUID of the parent folder
-     * @returns {string[]} Array of child tag UUIDs
-     */
-    static getTagChildren(parentUuid) {
-        return childrenOf(parentUuid, this.getTagHierarchy(), this.getTags()).map(tag => tag.uuid);
-    }
-
-    /**
-     * Get the parent of a tag.
-     * @param {string} childUuid - UUID of the child tag
-     * @returns {string|null} UUID of the parent or null if top-level
-     */
-    static getTagParent(childUuid) {
-        return this.getTagHierarchy()[childUuid] || null;
-    }
-
-    /** Save one completed drag; never read a live DOM after an await. */
-    static saveLayout({ hierarchy, groups }, expectedRevision) {
-        return this._enqueue(async () => {
-            if (expectedRevision !== undefined && expectedRevision !== this.revision) {
-                throw new Error("Tag layout changed during drag. Please try again.");
-            }
-            const tags = foundry.utils.deepClone(this.getTags());
-            let changed = false;
-            for (const [parent, uuids] of Object.entries(groups)) {
-                const field = parent ? "siblingOrder" : "order";
-                uuids.forEach((uuid, index) => {
-                    if (!tags[uuid] || tags[uuid][field] === index) return;
-                    tags[uuid][field] = index;
-                    changed = true;
-                });
-            }
-            // World settings are separate documents, not an atomic transaction.
-            // Render from their actual values on failure rather than keep a
-            // visual layout that was never saved.
-            if (changed) await this._writeTags(tags);
-            await this.setTagHierarchy(hierarchy);
+    static setFolderCompact(uuid, compact) {
+        const result = this._preferenceWrites.catch(() => {}).then(async () => {
+            const folders = new Set(this.getCompactFolders());
+            if (compact) folders.add(uuid);
+            else folders.delete(uuid);
+            await game.settings.set(MODULE_ID, SETTING_COMPACT_FOLDERS, [...folders]);
         });
+        this._preferenceWrites = result;
+        return result;
     }
 
-    static async _releaseChildren(uuid, tags, remove = false) {
-        const hierarchy = this.getTagHierarchy();
-        const parent = hierarchy[uuid];
-        const children = childrenOf(uuid, hierarchy, tags);
-        const siblings = parent
-            ? childrenOf(parent, hierarchy, tags)
-            : this.getSortedTags("order").filter(tag => !hierarchy[tag.uuid]);
-        const position = siblings.findIndex(tag => tag.uuid === uuid);
-        if (position >= 0) siblings.splice(position + 1, 0, ...children);
-        for (const child of children) {
-            if (parent) hierarchy[child.uuid] = parent;
-            else delete hierarchy[child.uuid];
-        }
-        if (remove) delete hierarchy[uuid];
-        siblings.filter(tag => !remove || tag.uuid !== uuid).forEach((tag, index) => {
-            tags[tag.uuid][parent ? "siblingOrder" : "order"] = index;
-        });
-        await this.setTagHierarchy(hierarchy);
-    }
+
 }

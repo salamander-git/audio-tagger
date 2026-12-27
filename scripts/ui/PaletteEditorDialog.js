@@ -17,6 +17,12 @@ export class PaletteEditorDialog {
         return new Promise((resolve) => {
             let dialogInstance = null;
             let resolved = false;
+            let saving = false;
+            const settle = result => {
+                if (resolved) return;
+                resolved = true;
+                resolve(result);
+            };
 
             const dialogConfig = {
                 window: {
@@ -24,6 +30,7 @@ export class PaletteEditorDialog {
                     icon: "fas fa-palette"
                 },
                 position: { width: 400 },
+                form: { closeOnSubmit: false },
                 content: content,
                 buttons: [
                     {
@@ -32,31 +39,33 @@ export class PaletteEditorDialog {
                         icon: "fas fa-save",
                         default: true,
                         callback: async () => {
-                            const element = dialogInstance.element;
-                            const presets = this._collectPresets(element);
-                            await TagManager.saveColorPresets(presets);
-                            if (TagManager.areNotificationsEnabled()) {
-                                ui.notifications.info(game.i18n.localize("AUDIO_TAGGER.PaletteSaved"));
-                            }
-                            resolved = true;
-                            resolve(presets);
+                            if (saving || resolved) return;
+                            saving = true;
+                            try {
+                                const presets = this._collectPresets(dialogInstance.element);
+                                await TagManager.saveColorPresets(presets);
+                                if (TagManager.areNotificationsEnabled()) {
+                                    ui.notifications.info(game.i18n.localize("AUDIO_TAGGER.PaletteSaved"));
+                                }
+                                settle(presets);
+                                await dialogInstance.close();
+                            } catch (error) {
+                                console.error("Audio Tagger | Error saving color palette:", error);
+                                ui.notifications.error(game.i18n.localize("AUDIO_TAGGER.ErrorSaving"));
+                            } finally { saving = false; }
                         }
                     },
                     {
                         action: "cancel",
                         label: game.i18n.localize("AUDIO_TAGGER.Cancel"),
                         icon: "fas fa-times",
-                        callback: () => {
-                            if (!resolved) resolve(null);
-                        }
+                        callback: () => dialogInstance.close()
                     }
-                ],
-                close: () => {
-                    if (!resolved) resolve(null);
-                }
+                ]
             };
 
             dialogInstance = new foundry.applications.api.DialogV2(dialogConfig);
+            dialogInstance.addEventListener("close", () => settle(null), { once: true });
 
             // Attach listeners after render
             dialogInstance.addEventListener("render", (event) => {
@@ -99,7 +108,7 @@ export class PaletteEditorDialog {
      * @private
      */
     static _buildPresetItems(presets) {
-        return presets.map((color, index) => `
+        return presets.map(color => normalizeHexColor(color)).map((color, index) => `
             <div class="audio-tagger-palette-item" data-index="${index}">
                 <input type="color" class="palette-color-picker" value="${color}">
                 <input type="text" class="palette-hex-input" value="${color.toUpperCase()}" maxlength="7">
